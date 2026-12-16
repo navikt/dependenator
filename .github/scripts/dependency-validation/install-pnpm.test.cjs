@@ -13,15 +13,13 @@ function install(file, content) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'install-pnpm-'))
   const project = path.join(root, 'project')
   const workspace = path.join(root, 'workspace')
-  const tools = path.join(workspace, 'workflow/actions/automerge/selector')
   const write = (name, text) => {
     fs.mkdirSync(path.dirname(path.join(project, name)), { recursive: true })
     fs.writeFileSync(path.join(project, name), text)
   }
-  for (const dir of [tools, path.join(root, 'temp')]) fs.mkdirSync(dir, { recursive: true })
-  for (const file of ['manifests.js', 'package-json.js', 'check-pnpm-config.rb']) {
-    fs.copyFileSync(path.join(__dirname, '../../../actions/automerge/selector', file), path.join(tools, file))
-  }
+  fs.mkdirSync(path.join(root, 'temp'))
+  // No copy of the trusted tools is available from the consumer workspace.
+  fs.mkdirSync(workspace)
   const git = (...args) => execFileSync('git', ['-c', 'user.name=test', '-c', 'user.email=test@example.invalid', ...args], { cwd: project, encoding: 'utf8' }).trim()
   try {
     const manifest = (version) => JSON.stringify({ packageManager: 'pnpm@11.0.0', dependencies: { example: version } })

@@ -55,6 +55,7 @@ try {
     const agent = config.profile === 'off' ? 'av' : 'Opus 5.5' + (config.nightly ? ' med nattkjøring' : ' på forespørsel')
     console.log('Profil ' + config.profile + ' · Automerge ' + config.automerge + ' · Agent ' + agent)
     console.log(/^0+$/.test(config.ref) ? 'Velg en publisert versjon før installasjon.' : 'navikt/dependenator@' + config.ref)
+    if (result.notice) console.warn(result.notice)
     for (const message of result.conflicts ?? []) console.warn('Må løses før installasjon. ' + message)
     if (mode === 'check') console.log('Oppsettet stemmer med de genererte filene.')
     else {

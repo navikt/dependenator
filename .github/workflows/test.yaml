@@ -13,13 +13,53 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  codeql:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [actions, javascript, python, ruby]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          tools: linked
+          queries: security-extended
+          dependency-caching: false
+      # Standardoppsettet eier Security-fanen. Kontroller resultatet i jobben.
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          upload: never
+          upload-database: false
+          output: ${{ runner.temp }}/codeql-results
+      - name: Krev en fullført analyse uten funn
+        env:
+          LANGUAGE: ${{ matrix.language }}
+        run: ruby tests/check_codeql.rb "$RUNNER_TEMP/codeql-results" "$LANGUAGE"
+
   test:
+    # En påkrevd jobb som hoppes over kan telle som godkjent hos GitHub.
+    needs: codeql
+    if: always()
     name: Produktkontroll
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
+      - name: Krev at alle CodeQL-jobbene har bestått
+        if: needs.codeql.result != 'success'
+        run: |
+          echo "::error::CodeQL mangler, feilet eller ble avbrutt."
+          exit 1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

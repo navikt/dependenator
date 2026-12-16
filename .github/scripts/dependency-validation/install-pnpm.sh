@@ -12,7 +12,7 @@ else
   base=$(git merge-base --all HEAD "$HEAD_SHA")
   [[ "$base" =~ ^[0-9a-f]{40}$ ]]
   git checkout --quiet --detach "$base"
-  tools="$GITHUB_WORKSPACE/workflow/actions/automerge/selector"
+  tools="$scripts/../../../actions/automerge/selector"
 fi
 # Changes to source files, Nais manifests and workflow definitions do not
 # affect the dependency install. Each changed package.json in the workspace
