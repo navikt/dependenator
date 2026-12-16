@@ -47,6 +47,11 @@ for (const profile of profiles) {
       agent = jobs.fetch('agent').fetch('permissions')
       abort 'agent permissions' unless agent['checks'] == 'read' && agent.select { |_, level| level == 'write' }.keys == ['copilot-requests']
       abort 'publisher' unless jobs.dig('safe_outputs', 'name') == 'safe_outputs'
+      host = 'documentation.red-gate.com'
+      domains = jobs.fetch('safe_outputs').fetch('steps').map { |s| s.dig('env', 'GH_AW_ALLOWED_DOMAINS') }.compact
+      abort 'missing Flyway documentation link' unless domains.any? { |d| d.split(',').include?(host) }
+      setup = jobs.fetch('agent').fetch('steps').map { |s| s['run'] }.compact.grep(/allowDomains/)
+      abort 'unexpected network access to Flyway docs' unless setup.any? && setup.none? { |s| s.include?(host) }
       abort 'unverified push' unless jobs.dig('safe_outputs', 'if').include?("needs.head_guard.result == 'success'")
       abort 'agent checkout' unless jobs.fetch('agent').fetch('steps').select { |s| s['uses'].to_s.start_with?('actions/checkout@') }.all? { |s| s.dig('with', 'persist-credentials') == false }
     `, join(dir, 'dependenator.lock.yml')], { stdio: 'inherit' })

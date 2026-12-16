@@ -43,6 +43,8 @@ class ControlsTest < Minitest::Test
   def test_privileged_outputs_are_gated
     assert_equal "approved", SHARED.dig("tools", "github", "min-integrity")
     assert_equal false, SHARED.dig("safe-outputs", "threat-detection", "continue-on-error")
+    assert_equal ["documentation.red-gate.com"], SHARED.dig("safe-outputs", "allowed-domains")
+    refute_includes SHARED.dig("network", "allowed"), "documentation.red-gate.com"
     push = SHARED.dig("safe-outputs", "push-to-pull-request-branch")
     assert_equal "blocked", push.dig("protected-files", "policy")
     assert_equal 1, push.fetch("max")

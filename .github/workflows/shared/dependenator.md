@@ -385,6 +385,8 @@ network:
     - doc.nais.io
 
 safe-outputs:
+  # Behold lenken til versjonsnotatene i rapporten uten å åpne brannmuren.
+  allowed-domains: [documentation.red-gate.com]
   # En push med GITHUB_TOKEN må følges opp av konsumentens valgte CI-start.
   github-token: ${{ secrets.GITHUB_TOKEN }}
   needs: [head_guard]
