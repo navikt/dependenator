@@ -1,0 +1,125 @@
+name: "Dependenator selector"
+description: >-
+  Selects a Dependabot pull request before Dependenator spends AI credits.
+  A PR qualifies when CI is red on its head or when the automerge policy
+  leaves the update for a human. A team member with write access can start
+  the workflow with /dependenator followed by an optional instruction.
+  Uses only the job token. Never checks out or runs code from a pull request.
+  See docs/agent.md.
+
+inputs:
+  pr-number:
+    description: >-
+      One Dependabot PR to check. Empty starts the workflow again for the oldest
+      PR that qualifies.
+    required: false
+    default: ""
+  instruction:
+    description: >-
+      Extra instruction from a team member, set by /dependenator. A PR with an
+      instruction qualifies even when the agent has handled it before.
+    required: false
+    default: ""
+  allow-queue:
+    description: Allow the scheduled selector to process the repository queue.
+    default: 'false'
+  workflow-file:
+    description: The compiled workflow to start when pr-number is empty.
+    required: false
+    default: dependenator.lock.yml
+
+outputs:
+  pr_number:
+    description: The selected PR. Empty when no PR qualifies or the workflow was started again.
+    value: ${{ steps.select.outputs.pr_number }}
+  head_ref:
+    description: The branch of the selected PR.
+    value: ${{ steps.select.outputs.head_ref }}
+  head_sha:
+    description: The head commit that the selection checked.
+    value: ${{ steps.select.outputs.head_sha }}
+  trigger:
+    description: Why the PR qualifies, in Norwegian.
+    value: ${{ steps.select.outputs.trigger }}
+  review_id:
+    description: The newest Copilot review of the same update, as context. Empty when there is none.
+    value: ${{ steps.select.outputs.review_id }}
+  previous_fix:
+    description: >-
+      The analysed commit and the head after the agent's earlier fix, as
+      <sha>...<sha>, when Dependabot has replaced that fix. Empty otherwise.
+    value: ${{ steps.select.outputs.previous_fix }}
+  resets:
+    description: >-
+      JSON list of analysed PRs with a conflict, with number, ref, head and
+      target. The workflow sets each branch back from head to Dependabot's
+      commit target, so Dependabot resolves the conflict. Empty when there are none.
+    value: ${{ steps.select.outputs.resets }}
+  source_sha:
+    description: The selector commit when pinned to a full SHA.
+    value: ${{ steps.source.outputs.sha }}
+  tools_artifact:
+    description: Artifact ID for the package checks from this selector commit.
+    value: ${{ steps.tools.outputs.artifact-id }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Find the commit of this action
+      id: source
+      shell: bash
+      env:
+        ACTION_REPOSITORY: ${{ github.action_repository }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: |
+        set -euo pipefail
+        if [[ "$ACTION_REPOSITORY" = navikt/dependenator && "$ACTION_REF" =~ ^[0-9a-f]{40}$ ]]; then
+          echo "sha=$ACTION_REF" >> "$GITHUB_OUTPUT"
+        else
+          echo "::error::Velgeren må bruke navikt/dependenator med full commit-SHA."
+          exit 1
+        fi
+    - name: Select a Dependabot PR
+      id: select
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        ALLOW_QUEUE: ${{ inputs.allow-queue }}
+        REQUESTED: ${{ inputs.pr-number }}
+        INSTRUCTION: ${{ inputs.instruction }}
+        WORKFLOW_FILE: ${{ inputs.workflow-file }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      with:
+        script: |
+          if (context.runAttempt > 1 || process.env.GITHUB_RUN_ATTEMPT !== '1') return
+          if (context.ref !== 'refs/heads/' + process.env.DEFAULT_BRANCH) return
+          const automerge = require(`${process.env.ACTION_PATH}/../automerge.js`)
+          await automerge.selectDependenatorCandidate({
+            github,
+            context,
+            core,
+            allowQueue: process.env.ALLOW_QUEUE === 'true',
+            requested: process.env.REQUESTED,
+            instruction: process.env.INSTRUCTION,
+            defaultBranch: process.env.DEFAULT_BRANCH,
+            workflowFile: process.env.WORKFLOW_FILE,
+          })
+    - name: Collect the package checks and the validator's registry scripts
+      id: collect
+      if: github.event_name == 'workflow_dispatch' && steps.select.outputs.pr_number != '' && steps.source.outputs.sha != ''
+      shell: bash
+      run: |
+        set -euo pipefail
+        dir=$(mktemp -d "$RUNNER_TEMP/package-checks.XXXXXX")
+        cp "$GITHUB_ACTION_PATH"/{manifests.js,package-json.js,lockfile.sh,check-pnpm-config.rb,node-version.js} "$dir/"
+        cp "$GITHUB_ACTION_PATH"/../../../.github/scripts/dependency-validation/{install-pnpm.sh,prefetch-pnpm.sh,registry-packages.rb,frozen-pnpm.cjs} "$dir/"
+        echo "dir=$dir" >> "$GITHUB_OUTPUT"
+    - name: Share the pinned package checks with the selected run
+      id: tools
+      if: steps.collect.outputs.dir != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: package-checks-${{ github.run_attempt }}
+        path: ${{ steps.collect.outputs.dir }}
+        if-no-files-found: error
+        retention-days: 7

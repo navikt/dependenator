@@ -1,0 +1,55 @@
+import { execFileSync } from 'node:child_process'
+// Exercise the real import path from a local cache without publishing a release.
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import assert from 'node:assert/strict'
+import { compile, install } from '../bin/install.mjs'
+
+const ref = 'a'.repeat(40)
+const profiles = [
+  { profile: 'gradle' },
+  { profile: 'gradle-unittest', java: '21', allowNais: true },
+  { profile: 'pnpm', command: 'pnpm run lint && pnpm test' },
+  { profile: 'pnpm', command: 'pnpm test && (cd apps/api && ./gradlew test)', gradleDirectory: 'apps/api', allowNais: true },
+  { profile: 'next', automerge: 'enabled' },
+  { profile: 'next-demo', automerge: 'preview' },
+  { profile: 'manual', nightly: false },
+]
+
+function compileLocal(root, approve) {
+  const cache = join(root, '.github/aw/imports/navikt/dependenator', ref)
+  mkdirSync(cache, { recursive: true })
+  copyFileSync('.github/workflows/shared/dependenator.md', join(cache, '.github_workflows_shared_dependenator.md'))
+  compile(root, approve)
+}
+
+for (const profile of profiles) {
+  const root = mkdtempSync(join(tmpdir(), 'consumer-'))
+  try {
+    const args = { root, compiler: compileLocal }
+    install({ ...args, mode: 'init', settings: { ...profile, ref }, approve: true })
+    install({ ...args, mode: 'check' })
+    assert.deepEqual(install({ ...args, mode: 'sync' }).files, [], 'same input must compile byte-for-byte')
+    const lock = readFileSync(join(root, '.github/workflows/dependenator.lock.yml'), 'utf8')
+    for (const marker of ['GH_AW_WORKFLOW_ID: "dependenator"', 'claude-opus-5.5', '/dependenator',
+      'navikt/dependenator/.github/workflows/shared/dependenator.md@' + ref,
+      'navikt/dependenator/actions/automerge/selector@' + ref, 'frozen-pnpm.cjs', 'GH_AW_MAX_DAILY_AI_CREDITS: "1000"',
+      'ALLOW_NAIS: ' + (profile.allowNais ? 'enabled' : 'disabled')]) assert.ok(lock.includes(marker), marker)
+    assert.equal(/^  schedule:/m.test(lock), profile.nightly !== false)
+    assert.doesNotMatch(lock, /checks: write|DEPENDENATOR_APP_PRIVATE_KEY/)
+    const dir = join(root, '.github/workflows')
+    execFileSync('zizmor', ['--offline', dir], { stdio: 'inherit' })
+    execFileSync('ruby', ['-ryaml', '-e', `
+      jobs = YAML.safe_load(File.read(ARGV.fetch(0))).fetch('jobs')
+      agent = jobs.fetch('agent').fetch('permissions')
+      abort 'agent permissions' unless agent['checks'] == 'read' && agent.select { |_, level| level == 'write' }.keys == ['copilot-requests']
+      abort 'publisher' unless jobs.dig('safe_outputs', 'name') == 'safe_outputs'
+      abort 'unverified push' unless jobs.dig('safe_outputs', 'if').include?("needs.head_guard.result == 'success'")
+      abort 'agent checkout' unless jobs.fetch('agent').fetch('steps').select { |s| s['uses'].to_s.start_with?('actions/checkout@') }.all? { |s| s.dig('with', 'persist-credentials') == false }
+    `, join(dir, 'dependenator.lock.yml')], { stdio: 'inherit' })
+    console.log('OK', profile.profile, profile.gradleDirectory ?? '')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}

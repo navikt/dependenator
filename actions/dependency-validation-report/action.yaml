@@ -1,0 +1,62 @@
+name: Rapporter avhengighetskontroll
+description: Oppdaterer vurderingen for den kontrollerte PR-commiten.
+inputs:
+  pr-number:
+    required: true
+    description: Nummeret på Dependabot-PR-en.
+  head-sha:
+    required: true
+    description: PR-commiten som ble sendt til validering.
+  analysis-run:
+    required: true
+    description: Kjøringen som publiserte vurderingen.
+  comment-id:
+    required: true
+    description: ID-en til vurderingen på PR-en.
+  validated-head:
+    required: true
+    description: Commiten som valideringen faktisk identifiserte.
+  validation-result:
+    required: true
+    description: Resultatet fra hele valideringsjobben.
+  build-result:
+    required: true
+    description: Resultatet fra bygg og tester.
+  checks-result:
+    required: true
+    description: Resultatet fra øvrige sjekker og commitstatuser.
+  scan-result:
+    required: true
+    description: Resultatet fra kodeanalysen.
+  smoke-result:
+    required: true
+    description: Resultatet fra testen av den kjørende applikasjonen.
+  profile:
+    required: true
+    description: Valideringsprofilen valgt av konsumentrepoet.
+  deploy-result:
+    required: false
+    default: skipped
+    description: Resultatet av eventuell deploy og verifisering i dev.
+runs:
+  using: composite
+  steps:
+    - uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PR_NUMBER: ${{ inputs.pr-number }}
+        EXPECTED_HEAD: ${{ inputs.head-sha }}
+        ANALYSIS_RUN: ${{ inputs.analysis-run }}
+        COMMENT_ID: ${{ inputs.comment-id }}
+        VALIDATED_HEAD: ${{ inputs.validated-head }}
+        VALIDATION_RESULT: ${{ inputs.validation-result }}
+        BUILD_RESULT: ${{ inputs.build-result }}
+        CHECKS_RESULT: ${{ inputs.checks-result }}
+        SCAN_RESULT: ${{ inputs.scan-result }}
+        SMOKE_RESULT: ${{ inputs.smoke-result }}
+        DEPLOY_RESULT: ${{ inputs.deploy-result }}
+        PROFILE: ${{ inputs.profile }}
+      with:
+        script: |
+          const { report } = require(`${process.env.ACTION_PATH}/report.js`)
+          await report({ github, context, env: process.env, info: core.info })

@@ -1,0 +1,12 @@
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - "/"
+      - "/actions/*"
+      - "/actions/automerge/selector"
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 7

@@ -1,0 +1,85 @@
+name: Release
+
+# Lager en semver-tag og en GitHub-release på gjeldende main-commit.
+# Oppgradering av alle produktreferanser skjer samlet med sync.
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Ny versjon på formen vX.Y.Z, for eksempel v1.0.0.
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'navikt/dependenator' && github.ref == 'refs/heads/main' && github.ref_protected
+    permissions:
+      contents: read
+    uses: $/.github/workflows/test.yaml
+
+  release:
+    needs: verify
+    environment:
+      name: release
+      deployment: false
+    name: Tag og release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # Opprett tag og utgivelse etter verifisering
+    steps:
+      - name: Lag tag og release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ inputs.version }}
+          TARGET_SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+
+          if [[ "$REF" != "refs/heads/main" || "$GH_REPO" != "navikt/dependenator" || ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Kjør workflowen på main i navikt/dependenator."
+            exit 1
+          fi
+
+          if [[ ! "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Versjonen må være streng semver på formen vX.Y.Z, uten ledende nuller eller suffiks."
+            exit 1
+          fi
+
+          main_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$main_sha" != "$TARGET_SHA" ]]; then
+            echo "::error::main har flyttet seg fra $TARGET_SHA til $main_sha. Kjør workflowen på nytt."
+            exit 1
+          fi
+
+          existing="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$VERSION" \
+            --jq "[.[] | select(.ref == \"refs/tags/$VERSION\")] | length")"
+          if [[ "$existing" != "0" ]]; then
+            echo "::error::Taggen $VERSION finnes allerede."
+            exit 1
+          fi
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "::error::Releasen $VERSION finnes allerede."
+            exit 1
+          fi
+
+          gh release create "$VERSION" \
+            --target "$TARGET_SHA" \
+            --title "$VERSION" \
+            --generate-notes
+
+          gh api "repos/$GH_REPO/releases/tags/$VERSION" --jq '.immutable' | grep -Fxq true || {
+            echo "::error::Utgivelsen finnes, men uforanderlighet er ikke bekreftet. Stopp utrulling."
+            exit 1
+          }
+          gh api "repos/$GH_REPO/commits/$VERSION" --jq '.sha' | grep -Fxq "$TARGET_SHA"
+          echo "Laget $VERSION på $TARGET_SHA." >> "$GITHUB_STEP_SUMMARY"

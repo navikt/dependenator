@@ -1,0 +1,109 @@
+name: "Dependabot automerge"
+description: >-
+  Approves and merges Dependabot pull requests that follow the team policy.
+  Never checks out or runs code from a pull request.
+  See docs/automerge.md.
+
+inputs:
+  preview:
+    description: "Only report candidates without writing to GitHub."
+    default: 'true'
+  app-client-id:
+    description: "Client ID of the repository's GitHub App."
+  app-slug:
+    description: "Expected bot slug without [bot]."
+  app-private-key:
+    description: "Private key from the protected environment."
+
+outputs:
+  candidates:
+    description: "JSON list of the pull requests and head commits that were ready to merge when the run started."
+    value: ${{ steps.find.outputs.candidates }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Validate mode
+      id: mode
+      shell: bash
+      env:
+        PREVIEW: ${{ inputs.preview }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        set -euo pipefail
+        case "$PREVIEW" in
+          true|false) ;;
+          *) echo "::error::preview must be true or false"; exit 1 ;;
+        esac
+        if [[ "$PREVIEW" == false ]]; then
+          # Workflow expressions compare branches without regard to case.
+          if [[ -z "$DEFAULT_BRANCH" || "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ||
+                "$GITHUB_RUN_ATTEMPT" != 1 || ! "$GITHUB_EVENT_NAME" =~ ^(schedule|workflow_dispatch)$ ]]; then
+            echo "::error::Start a new scheduled or manual run on the default branch."
+            exit 1
+          fi
+        fi
+        echo "preview=$PREVIEW" >> "$GITHUB_OUTPUT"
+    - name: Check the App configuration
+      if: steps.mode.outputs.preview == 'false' && (inputs.app-private-key == '' || inputs.app-client-id == '' || inputs.app-slug == '')
+      shell: bash
+      run: |
+        echo "::error::Set DEPENDENATOR_APP_CLIENT_ID, DEPENDENATOR_APP_SLUG and DEPENDENATOR_APP_PRIVATE_KEY in the protected environment."
+        exit 1
+
+    # The job token reads PRs and dismisses stale App approvals.
+    - name: Find Dependabot pull requests that are ready to merge
+      id: find
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        PREVIEW: ${{ steps.mode.outputs.preview }}
+        ACTION_PATH: ${{ github.action_path }}
+        EXPECTED_SLUG: ${{ inputs.app-slug }}
+      with:
+        script: |
+          const automerge = require(`${process.env.ACTION_PATH}/automerge.js`)
+          const preview = process.env.PREVIEW !== 'false'
+          const candidates = await automerge.findMergeCandidates({
+            github, context, core, preview,
+            expectedSlug: process.env.EXPECTED_SLUG,
+          })
+          await core.summary.addHeading(preview ? 'Automerge preview' : 'Automerge candidates')
+            .addRaw(candidates.length ? candidates.map(({number, headSha}) => '- #' + number + ' at ' + headSha).join('\n') : 'No eligible pull requests.')
+            .write()
+
+    # The App approves, so its approval counts as the required review. It also
+    # merges, because GITHUB_TOKEN can neither add pull requests to a merge
+    # queue nor trigger the workflows that run after a merge.
+    - name: Create GitHub App token
+      id: app-token
+      if: steps.mode.outputs.preview == 'false' && steps.find.outputs.candidates != '' && steps.find.outputs.candidates != '[]'
+      uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+      with:
+        client-id: ${{ inputs.app-client-id }}
+        private-key: ${{ inputs.app-private-key }}
+        permission-contents: write
+        permission-pull-requests: write
+
+    # github stays GITHUB_TOKEN, so the fresh check of every gate and any
+    # dismissal use the same identity as the find step.
+    - name: Approve and merge Dependabot pull requests
+      if: steps.mode.outputs.preview == 'false' && steps.find.outputs.candidates != '' && steps.find.outputs.candidates != '[]'
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        APP_TOKEN: ${{ steps.app-token.outputs.token }}
+        APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        CANDIDATES: ${{ steps.find.outputs.candidates }}
+        EXPECTED_SLUG: ${{ inputs.app-slug }}
+      with:
+        script: |
+          const automerge = require(`${process.env.ACTION_PATH}/automerge.js`)
+          await automerge.approveAndMerge({
+            github,
+            appGithub: getOctokit(process.env.APP_TOKEN),
+            expectedSlug: process.env.EXPECTED_SLUG,
+            appSlug: process.env.APP_SLUG,
+            context,
+            core,
+            candidates: JSON.parse(process.env.CANDIDATES),
+          })

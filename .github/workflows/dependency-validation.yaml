@@ -1,0 +1,412 @@
+name: Validate dependency update
+on:
+  workflow_call:
+    inputs:
+      pr-number:
+        required: true
+        type: string
+      head-sha:
+        required: true
+        type: string
+      profile:
+        required: true
+        type: string
+      java-version:
+        required: false
+        type: string
+        default: '25'
+      # Profilen pnpm: kommandoene som bygger og tester prosjektet etter
+      # installasjonen, for eksempel `pnpm run lint && pnpm run test`.
+      command:
+        required: false
+        type: string
+        default: ''
+      # Gradle-prosjektet relativt til roten. Med profilen pnpm settes også
+      # Java opp, og CodeQL analyserer Java og Kotlin i denne katalogen.
+      gradle-directory:
+        required: false
+        type: string
+        default: ''
+    outputs:
+      head-sha:
+        value: ${{ jobs.verdict.outputs.head }}
+      build-result:
+        value: ${{ jobs.verdict.outputs.build }}
+      scan-result:
+        value: ${{ jobs.verdict.outputs.scan }}
+      checks-result:
+        value: ${{ jobs.verdict.outputs.checks }}
+      smoke-result:
+        value: ${{ jobs.verdict.outputs.smoke }}
+
+permissions: {}
+
+jobs:
+  select:
+    name: Kontroller PR og velg analyser
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # Kontroller PR-identitet og gjeldende commit
+      checks: read # Les sjekker på den valgte commiten
+    outputs:
+      head: ${{ steps.select.outputs.head }}
+      base: ${{ steps.select.outputs.base }}
+      languages: ${{ steps.select.outputs.languages }}
+      native: ${{ steps.select.outputs.native }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: .github/scripts/dependency-validation
+          persist-credentials: false
+      - name: Validér PR og velg analyse
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          NUMBER: ${{ inputs.pr-number }}
+          HEAD_SHA: ${{ inputs.head-sha }}
+          PROFILE: ${{ inputs.profile }}
+          COMMAND: ${{ inputs.command }}
+          GRADLE_DIRECTORY: ${{ inputs.gradle-directory }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_EVENT_NAME" = workflow_dispatch && "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]]
+          [[ "$NUMBER" =~ ^[1-9][0-9]*$ && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]]
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER")
+          jq -e --arg sha "$HEAD_SHA" --arg branch "$DEFAULT_BRANCH" --arg repo "$GITHUB_REPOSITORY" '
+            .state == "open" and .user.login == "dependabot[bot]" and .base.ref == $branch and
+            .head.repo.full_name == $repo and (.head.ref | startswith("dependabot/")) and .head.sha == $sha
+          ' <<< "$pr" >/dev/null
+          tip=$(jq -r .base.sha <<< "$pr")
+          [[ "$tip" =~ ^[0-9a-f]{40}$ ]]
+          base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tip...$HEAD_SHA?per_page=1" --jq .merge_base_commit.sha)
+          [[ "$base" =~ ^[0-9a-f]{40}$ ]]
+          if [ -n "$GRADLE_DIRECTORY" ]; then
+            [[ "$GRADLE_DIRECTORY" = . || "$GRADLE_DIRECTORY" =~ ^[A-Za-z0-9_-][A-Za-z0-9._/-]*$ && ! "$GRADLE_DIRECTORY" =~ (^|/)\.\.(/|$) ]] \
+              || { echo "::error::gradle-directory må være en relativ katalog i repoet."; exit 1; }
+          fi
+          case "$PROFILE" in
+            next|next-demo) languages='["actions","javascript-typescript"]' ;;
+            gradle|gradle-unittest) languages='["actions","java-kotlin"]' ;;
+            pnpm)
+              [ -n "$COMMAND" ] || { echo "::error::Profilen pnpm krever command."; exit 1; }
+              languages='["actions","javascript-typescript"]'
+              if [ -n "$GRADLE_DIRECTORY" ]; then languages='["actions","javascript-typescript","java-kotlin"]'; fi
+              ;;
+            *) exit 1 ;;
+          esac
+          if [ "$PROFILE" != pnpm ] && [ -n "$COMMAND" ]; then
+            echo "::error::command gjelder bare profilen pnpm."
+            exit 1
+          fi
+          native=$(bash .github/scripts/dependency-validation/code-scanning.sh)
+          {
+            echo "native=$native"
+            echo "base=$base"
+            echo "head=$HEAD_SHA"
+            echo "languages=$languages"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Bygg og test
+    needs: select
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read # Forhåndshent kontrollerte pakker før bygg
+    outputs:
+      build: ${{ steps.build.outcome }}
+      smoke: ${{ steps.smoke.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: |
+            .github/scripts/dependency-validation
+            actions/automerge/selector
+          path: workflow
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.select.outputs.base }}
+          fetch-depth: 0
+          path: project
+          persist-credentials: false
+      - if: startsWith(inputs.profile, 'next') || inputs.profile == 'pnpm'
+        id: node_version
+        run: node workflow/actions/automerge/selector/node-version.js project >> "$GITHUB_OUTPUT"
+      - if: startsWith(inputs.profile, 'next') || inputs.profile == 'pnpm'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: project/package.json
+          run_install: false
+      - if: startsWith(inputs.profile, 'next') || inputs.profile == 'pnpm'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.node_version.outputs.version }}
+          package-manager-cache: false
+      - name: Finn låste versjoner av GitHub-pakkene
+        if: startsWith(inputs.profile, 'next') || inputs.profile == 'pnpm'
+        working-directory: project
+        env:
+          HEAD_SHA: ${{ needs.select.outputs.head }}
+        run: bash ../workflow/.github/scripts/dependency-validation/install-pnpm.sh
+      - name: Hent de låste GitHub-pakkene til pnpm-lageret
+        if: startsWith(inputs.profile, 'next') || inputs.profile == 'pnpm'
+        working-directory: ${{ runner.temp }}/validation-packages
+        env:
+          NPM_AUTH_TOKEN: ${{ github.token }}
+          pnpm_config_cache_dir: ${{ runner.temp }}/validation-package-cache
+        run: bash "$GITHUB_WORKSPACE/workflow/.github/scripts/dependency-validation/prefetch-pnpm.sh"
+      - if: startsWith(inputs.profile, 'gradle') || inputs.gradle-directory != ''
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+      - name: Bygg og test den validerte PR-committen
+        id: build
+        working-directory: project
+        env:
+          HEAD_SHA: ${{ needs.select.outputs.head }}
+          BASE_SHA: ${{ needs.select.outputs.base }}
+          PROFILE: ${{ inputs.profile }}
+          COMMAND: ${{ inputs.command }}
+          GRADLE_DIRECTORY: ${{ inputs.gradle-directory || '.' }}
+          # Later pnpm commands must not repeat the frozen install with scripts enabled.
+          pnpm_config_verify_deps_before_run: 'false'
+          NEXT_PUBLIC_VERSION: ${{ needs.select.outputs.head }}
+          pnpm_config_cache_dir: ${{ runner.temp }}/validation-package-cache
+        run: |
+          set -euo pipefail
+          git checkout --quiet --detach "$HEAD_SHA"
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          case "$PROFILE" in
+            next|next-demo)
+              node ../workflow/.github/scripts/dependency-validation/frozen-pnpm.cjs
+              if [ "$PROFILE" = next ]; then cp nais/envs/.env.dev .env.production; fi
+              pnpm exec next typegen
+              pnpm exec tsc --noEmit
+              if [ "$PROFILE" = next-demo ]; then
+                bash ../workflow/.github/scripts/dependency-validation/lint-demo.sh
+              else
+                pnpm run lint
+                pnpm exec vitest run
+              fi
+              pnpm run build
+              ;;
+            pnpm)
+              node ../workflow/.github/scripts/dependency-validation/frozen-pnpm.cjs
+              bash -euo pipefail -c "$COMMAND"
+              ;;
+            gradle) (cd "$GRADLE_DIRECTORY" && ./gradlew build --no-daemon) ;;
+            gradle-unittest) (cd "$GRADLE_DIRECTORY" && SPRING_PROFILES_ACTIVE=unittest ./gradlew build --no-daemon) ;;
+            *) exit 1 ;;
+          esac
+      - name: Start demoserveren og sjekk beredskap og skjema
+        id: smoke
+        if: inputs.profile == 'next-demo'
+        working-directory: project
+        run: bash ../workflow/.github/scripts/dependency-validation/smoke-demo.sh
+
+  scan:
+    name: Sammenlign CodeQL
+    needs: select
+    if: needs.select.outputs.native == 'absent'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    # Gradle kjører kode fra PR-en, så jobben får ingen pakketoken, som build-jobben.
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: [base, head]
+        language: ${{ fromJSON(needs.select.outputs.languages) }}
+    steps:
+      # CodeQL trekker ut koden fra arbeidskatalogen til analyze-steget, som er
+      # workspace-roten. Prosjektet må derfor ligge der, og valideringsskriptene
+      # hentes først etter analysen.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.revision == 'base' && needs.select.outputs.base || needs.select.outputs.head }}
+          persist-credentials: false
+      - if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.language == 'java-kotlin' && 'manual' || 'none' }}
+          tools: linked
+          config: '{"name":"Dependency update validation"}'
+          dependency-caching: false
+      - if: matrix.language == 'java-kotlin'
+        working-directory: ${{ inputs.gradle-directory || '.' }}
+        # Standardheapen kan gi
+        # OutOfMemoryError i compileKotlin når CodeQL trekker ut koden.
+        env:
+          JAVA_OPTS: "-Xmx2g -XX:MaxMetaspaceSize=1g"
+        run: ./gradlew testClasses --no-build-cache --no-daemon
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        with:
+          upload: never
+          upload-database: false
+          output: ${{ runner.temp }}/analysis
+      - name: Kontroller den analyserte commiten
+        env:
+          TARGET: ${{ matrix.revision == 'base' && needs.select.outputs.base || needs.select.outputs.head }}
+        run: test "$(git rev-parse HEAD)" = "$TARGET"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: .github/scripts/dependency-validation
+          path: .dependency-validation
+          persist-credentials: false
+      - name: Lag sammenligningsgrunnlag
+        env:
+          REVISION: ${{ matrix.revision }}
+          LANGUAGE: ${{ matrix.language }}
+          TARGET: ${{ matrix.revision == 'base' && needs.select.outputs.base || needs.select.outputs.head }}
+        run: |
+          set -euo pipefail
+          python3 -I .dependency-validation/.github/scripts/dependency-validation/findings.py summarize "$RUNNER_TEMP/analysis" > "$RUNNER_TEMP/dependency-scan-$REVISION-$LANGUAGE.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dependency-scan-${{ matrix.revision }}-${{ matrix.language }}.json
+          path: ${{ runner.temp }}/dependency-scan-${{ matrix.revision }}-${{ matrix.language }}.json
+          archive: false
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  verdict:
+    name: Vurder valideringen
+    needs: [select, build, scan]
+    if: always() && needs.select.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read # Les sjekker på den valgte commiten
+      pull-requests: read # Kontroller PR-identitet og gjeldende commit
+      security-events: read # Sammenlign eksisterende CodeQL-varsler
+      statuses: read # Les commit-statuser i tillegg til sjekker
+    outputs:
+      head: ${{ steps.head.outputs.head }}
+      build: ${{ steps.results.outputs.build }}
+      scan: ${{ steps.scanning.outcome }}
+      smoke: ${{ steps.results.outputs.smoke }}
+      checks: ${{ steps.external.outcome }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          sparse-checkout: .github/scripts/dependency-validation
+          persist-credentials: false
+      - name: Samle bygg og røykprøve
+        id: results
+        env:
+          BUILD: ${{ needs.build.outputs.build }}
+          JOB: ${{ needs.build.result }}
+          SMOKE: ${{ needs.build.outputs.smoke }}
+        run: |
+          set -euo pipefail
+          if [ "$BUILD" = skipped ] && [ "$JOB" != success ]; then BUILD=$JOB; fi
+          echo "build=${BUILD:-$JOB}" >> "$GITHUB_OUTPUT"
+          echo "smoke=${SMOKE:-skipped}" >> "$GITHUB_OUTPUT"
+      - if: needs.scan.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # A scan can run Gradle from the PR. Read only raw JSON files here.
+          pattern: dependency-scan-*.json
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+          path: ${{ runner.temp }}/reports
+      - name: Kontroller CodeQL-resultat og åpne varsler på PR-en
+        id: scanning
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.select.outputs.head }}
+          NUMBER: ${{ inputs.pr-number }}
+          LANGUAGES: ${{ needs.select.outputs.languages }}
+          BASE_SHA: ${{ needs.select.outputs.base }}
+          INITIAL: ${{ needs.select.outputs.native }}
+          LOCAL: ${{ needs.scan.result }}
+        run: |
+          set -euo pipefail
+          for _ in {1..20}; do
+            native=$(bash .github/scripts/dependency-validation/code-scanning.sh)
+            if [ "$native" != pending ]; then break; fi
+            sleep 10
+          done
+          case "$native" in
+            success) ;;
+            absent) test "$INITIAL" = absent && test "$LOCAL" = success || exit 1 ;;
+            *) echo "::error::Den samlede CodeQL-sjekken er $native."; exit 1 ;;
+          esac
+          if [ "$INITIAL" = absent ]; then
+            test "$LOCAL" = success
+            env -u GH_TOKEN python3 -I .github/scripts/dependency-validation/findings.py compare "$RUNNER_TEMP/reports" "$LANGUAGES"
+          fi
+          node .github/scripts/dependency-validation/open-alerts.cjs "$native"
+      - name: Kontroller publiserte sjekker og statuser på PR-committen
+        id: external
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.select.outputs.head }}
+        run: |
+          set -euo pipefail
+          for _ in {1..30}; do
+            checks=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?filter=latest&per_page=100")
+            statuses=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/status?per_page=100")
+            bad_checks=$(jq '[.[].check_runs[] | select(.status == "completed") | select(.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral")] | length' <<< "$checks")
+            bad_statuses=$(jq '[.[].statuses[] | select(.state == "failure" or .state == "error")] | length' <<< "$statuses")
+            if (( bad_checks + bad_statuses > 0 )); then
+              echo "::error::Minst én publisert CI-sjekk eller status feilet på $HEAD_SHA."
+              exit 1
+            fi
+            waiting_checks=$(jq '[.[].check_runs[] | select(.status != "completed")] | length' <<< "$checks")
+            waiting_statuses=$(jq '[.[].statuses[] | select(.state != "success")] | length' <<< "$statuses")
+            if (( waiting_checks + waiting_statuses == 0 )); then exit 0; fi
+            sleep 15
+          done
+          echo "::error::CI-sjekker på $HEAD_SHA venter fremdeles."
+          exit 1
+      - name: Bekreft at PR-en fortsatt har samme head
+        id: head
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ needs.select.outputs.head }}
+          NUMBER: ${{ inputs.pr-number }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" | jq -e --arg sha "$HEAD_SHA" --arg repo "$GITHUB_REPOSITORY" --arg branch "$DEFAULT_BRANCH" '
+            .state == "open" and .user.login == "dependabot[bot]" and .head.sha == $sha and
+            .head.repo.full_name == $repo and (.head.ref | startswith("dependabot/")) and .base.ref == $branch
+          ' >/dev/null
+          echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - name: Kontroller de påkrevde resultatene
+        env:
+          BUILD: ${{ needs.build.result }}
+          SCAN: ${{ steps.scanning.outcome }}
+          CHECKS: ${{ steps.external.outcome }}
+          PROFILE: ${{ inputs.profile }}
+          SMOKE: ${{ needs.build.outputs.smoke }}
+        run: |
+          set -euo pipefail
+          test "$BUILD" = success && test "$SCAN" = success && test "$CHECKS" = success || exit 1
+          if [ "$PROFILE" = next-demo ]; then test "$SMOKE" = success; fi

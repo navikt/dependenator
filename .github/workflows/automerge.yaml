@@ -1,0 +1,66 @@
+name: Dependenator automerge
+
+# Never check out pull request code here. Only the live job can use the App.
+on:
+  workflow_call:
+    inputs:
+      preview:
+        description: "Report candidates without writing to GitHub."
+        type: boolean
+        default: true
+    secrets:
+      DEPENDENATOR_APP_PRIVATE_KEY:
+        description: Pass this by name only in live mode. Store only in the protected environment.
+        required: false
+
+permissions: {}
+
+jobs:
+  preview:
+    name: Vis kandidater
+    if: >-
+      inputs.preview &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read # Bekreft utfall og utløsende hendelse for CI
+      checks: read # Les sjekker på den valgte commiten
+      contents: read
+      pull-requests: read # Kontroller PR-identitet og gjeldende commit
+      statuses: read # Les commit-statuser i tillegg til sjekker
+    steps:
+      - uses: $/actions/automerge
+        with:
+          preview: 'true'
+
+  automerge:
+    name: Approve and merge Dependabot PRs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: >-
+      inputs.preview == false &&
+      github.run_attempt == '1' &&
+      (github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)))
+    environment:
+      name: dependenator-automerge
+      deployment: false
+    concurrency:
+      group: dependenator-automerge
+      cancel-in-progress: false
+    permissions:
+      actions: read # Bekreft utfall og utløsende hendelse for CI
+      checks: read # Les sjekker på den valgte commiten
+      contents: read
+      pull-requests: write # Trekk tilbake utdaterte godkjenninger
+      statuses: read # Les commit-statuser i tillegg til sjekker
+    steps:
+      - name: Approve and merge Dependabot PRs
+        uses: $/actions/automerge
+        with:
+          preview: 'false'
+          app-client-id: ${{ vars.DEPENDENATOR_APP_CLIENT_ID }}
+          app-slug: ${{ vars.DEPENDENATOR_APP_SLUG }}
+          app-private-key: ${{ secrets.DEPENDENATOR_APP_PRIVATE_KEY }}

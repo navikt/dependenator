@@ -1,0 +1,51 @@
+# Fra Dependabot-PR til review
+
+Velgeren sjekker åpne PR-er fra Dependabot mot standardbranchen, eldste først. Den bruker ingen modell når køen er tom. Den tar med en rød sjekk, en feilet workflow eller en rød commit-status. En ventende godkjenning alene starter ingen analyse. Den behandler også oppdateringer utenfor versjonsreglene for automerge, selv når automerge er avslått.
+
+1. Velgeren binder vurderingen til en bestemt commit. En PR fra en fork avvises. Automatikken hopper over fremmede commits og utkast som den ikke har behandlet.
+2. Dependenator leser endringslogger, kode og feilede sjekker. Den vurderer om det er nok å oppdatere avhengigheten. Den kan foreslå og pushe en rettelse direkte på PR-branchen.
+3. I profilene med validering blir PR-en et utkast. En separat workflow bygger, tester og kontrollerer siste commit, inkludert en eventuell lockfilcommit. Vurdering og resultat havner i samme kommentar. Grønn validering, positiv vurdering og bekreftet konfliktfri PR kreves for å gjøre den klar til review.
+4. Les kommentaren og diffen. Kontroller særlig endringer i tester, bygg og tilgangsregler. Vanlige PR-sjekker kan vente på godkjenning i Actions etter en push. Godkjenn kjøringen når du har vurdert hva den kan kjøre og deploye. Rapporten lager ingen erstatningssjekker.
+
+Skriv `/dependenator` i en **ny** PR-kommentar for å prøve igjen. Skriv som personlig bruker med skrivetilgang. Kommandoen fungerer også på utkast og tidligere vurderte PR-er. En instruks kan ikke endre modell, filregler eller kjøre flere PR-er. I Actions kan du også starte én vurdering med PR-nummer.
+
+## Oppsett
+
+Kjør `plan` først. For vanlig Gradle og pnpm med både test- og byggeskript foreslås en profil. Gjennomgå `.github/dependenator.json` i appen og kjør `sync` etter endringer. Rediger de genererte filene gjennom oppsettet.
+
+| Profil | Verifisering |
+| --- | --- |
+| `gradle` | `./gradlew build` med Java 25. Bruk `java` for en annen versjon og `gradleDirectory` for et delprosjekt. |
+| `gradle-unittest` | Samme bygg med Spring-profilen `unittest`. |
+| `pnpm` | Bruker repoets pinnede pnpm og `command`. Kontroller at alle berørte delprosjekter testes. |
+| `next` | For Next.js med pnpm, Vitest og `nais/envs/.env.dev`. Kjører typegenerering, typekontroll, lint, tester og bygg. |
+| `next-demo` | Utvidelse for LPS-demo med egen røykprøve. |
+| `manual` | Ved ukjent oppsett. Ingen separat validering. Etter push må en person sette PR-en klar til review. CI må lytte på `pull_request` med typen `ready_for_review`. |
+| `off` | Bare automerge. Ingen modellkjøringer. |
+
+For et kombinert pnpm- og Gradle-repo kan disse feltene se slik ut.
+
+```json
+{
+  "profile": "pnpm",
+  "gradleDirectory": "apps/api",
+  "command": "pnpm run lint && pnpm test && (cd apps/api && ./gradlew test) && (cd apps/proxy && ./gradlew test)"
+}
+```
+
+`gradleDirectory` velger Gradle-bygget for CodeQL. `command` må teste også øvrige delprosjekter. Bruk `instructions` til korte, repospesifikke byggeinstrukser. `network` utvider nettverkstilgang med eksplisitte domenenavn. Sett `allowNais` til `true` bare når teamet vil la Dependenator foreslå endringer i Nais-manifester. Standardinnstillingen avviser slike forsøk før push.
+
+## Forbruk
+
+Opus 5.5 brukes i alle genererte oppsett. Agenten har 300 kreditter per kjøring, trusselkontrollen har en egen grense på 200. Terskelen er 1 000 kreditter per workflow i et rullerende døgn. Den vurderes ved oppstart av nye kjøringer. Det er ingen felles organisasjonsgrense her. Actions-minutter kommer i tillegg. Se [GitHubs beskrivelse av forbruksgrenser](https://github.github.com/gh-aw/reference/cost-management/).
+
+For å pause automatisk behandling, sett `nightly` til `false` og kjør `sync`. For å stoppe nye kjøringer med en gang, deaktiver workflowen i Actions. Bruk `gh aw logs dependenator --artifacts usage` for å undersøke forbruk. Kontroller også trusselkontrollens egen logg før du summerer.
+
+## Hva som kan endres
+
+- Kildekode, tester, utvalgte konfigurasjonsfiler, Gradle-bygg og versjonskataloger er tillatt. Workflowfiler, wrapper, installasjonshooks og direkte endringer i lockfiler er sperret. En separat review før push er rådgivende. En menneskelig gjennomgang er fortsatt nødvendig.
+- Symlenker, binærfiler og nye kjørerettigheter avvises. I rotens `package.json` er bare versjonsendring eller fjerning av eksisterende avhengigheter tillatt. Workflowen må kunne gjenskape opprinnelig lockfil før den lager en ny. Feiler dette, må et menneske oppdatere manifest og lockfil.
+- For pnpm kontrolleres manifestene mot felles stamfar. Nye private pakkenavn, også transitive, krever manuell gjennomgang. Bare kjente pakkenavn og eksakte versjoner kan sendes til GitHub Packages i et isolert steg med lesetilgang. Installasjonen bruker den faktiske PR-lockfila uten token, installasjonsskript eller pnpm-hooks. Metadata, tarball og integritet for private pakker kontrolleres. pnpm 12 kan lese de allerede hentede metadataene fra en kortlivet lokal tjener. Kommandoene for bygg og tester kjører prosjektkode. npm har fortsatt krav om reproduserbar lockfil.
+- Hvis en PR flytter seg under vurdering, må resultatet kontrolleres mot ny commit. Ved konflikt etter en automatisk rettelse kan køen sette branchen tilbake til Dependabots commit med kontroll av forventet head. Den prøver å gjenbruke rettelsen etter rebase. Egne endringer fra en person krever manuell oppfølging. Bruk `@dependabot rebase` når kommentaren ber om det.
+
+Hvis prosjektet trenger nyere Kotlin-støtte enn den fastsatte CodeQL-versjonen gir, må teamet følge opp manuelt. Begge revisjonene bruker samme `linked`-versjon ved separat skanning.

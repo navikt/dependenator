@@ -1,0 +1,20 @@
+name: Dependenator automerge
+
+on:
+  workflow_dispatch:
+  # __SCHEDULE__
+
+permissions: {}
+
+jobs:
+  automerge:
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      pull-requests: __ACCESS__
+      statuses: read
+    uses: navikt/dependenator/.github/workflows/automerge.yaml@<full commit SHA>
+    with:
+      preview: __PREVIEW__
+    # __SECRET__
