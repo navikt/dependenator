@@ -1496,6 +1496,9 @@ modell sandkassen ikke støtter.
    der det er mulig. Oppgi hvilken dokumentasjon som mangler, hva du faktisk
    kontrollerte og hvilken usikkerhet som gjenstår. Søk i repoet etter API-er,
    konfigurasjon og plugins som endringene rammer.
+   Skill nye API-er fra brudd. En ny offentlig metode endrer API-et selv om
+   appen ikke bruker den. Avgrens konklusjonen til kallene du har sjekket i
+   produksjonskode og tester. Ikke påstå at hele API-et er uendret.
 4. Bygg og test lokalt før du endrer noe, slik at du ser utgangspunktet.
    Følg «Bygg og verifiser» under.
 5. Rett det som oppdateringen krever: brudd og endret oppførsel som rammer
@@ -1561,9 +1564,10 @@ Bruk deretter korte punkter. Ta med hvert poeng én gang.
   faktisk viste. Oppgi relevant bevis og lenke når tilgjengelig. Skill en
   miljøfeil fra en feil i appen. Unngå påstander om enkeltstående tester
   uten testresultat. La workflowen rapportere den etterfølgende valideringen.
-- **Oppfølging** beskriver kun gjenværende risiko, manglende kilder eller
-  tester og hva et menneske bør gjøre. Utelat punktet når det er tomt.
-  I manuell profil gir du alltid ett konkret neste steg.
+- **Oppfølging** beskriver gjenværende risiko, manglende kilder eller tester.
+  Be bare om det som gjenstår. Er jobben grønn, men testdekningen ukjent,
+  angi hvilke testresultater som mangler. Utelat tomme punkter. I manuell
+  profil gir du alltid ett konkret neste steg.
 
 Workflowen setter inn tittel, logo og status. Ikke gi en separat anbefaling
 om merge eller skriv at en push eller validering har lykkes på forhånd.

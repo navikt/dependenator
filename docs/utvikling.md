@@ -43,6 +43,20 @@ Ved push til beskyttet `main` kaller [Test Dependenator](../.github/workflows/te
 
 ## Før en versjon tas i bruk
 
+### Kvalitetskontroll av vurderingen
+
+Bruk én reell vurdering med kjente kilder til å kontrollere innholdet. Se etter tre vanlige feil.
+
+| Grunnlag | Hva kommentaren bør si |
+| --- | --- |
+| En metode ble offentlig, men brukes ikke av appen | Avgrens konklusjonen til kallene i appen. Et nytt API kan være bakoverkompatibelt. |
+| En grønn testjobb har ingen rapport per test | Oppgi status og lenke. Ved behov, be om resultatet for den aktuelle testen. |
+| En annen modul har en åpen PR for samme oppdatering | Kontroller diffen og lenk til eksisterende PR, også når den er et utkast. |
+
+Kontroller også at en mislykket validering gir en synlig feil, og at kommentaren gjelder riktig commit. Sammenlign ord og kreditter på flere saker før du konkluderer om effekt.
+
+### Teknisk kontroll
+
 - Gå gjennom endringer i rettigheter, action-pinner, tillatte filer og nettverk. Kontroller at alle interne referanser peker på riktig produkt. Produktet forutsetter navnet `navikt/dependenator`.
 - Kontroller at utgivelsen er uforanderlig, at taggen peker til den testede commiten, og at appene kan lese både actions og delt workflow.
 - Prøv en reell installasjon i et testrepo. Kjør på nytt med samme innstillinger og sjekk at ingen filer endres. Test en grønn patch, en major som ikke trenger endringer og en PR med en reell CI-feil. Verifiser at ny head gjør et tidligere resultat ubrukelig.
