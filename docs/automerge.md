@@ -14,6 +14,8 @@ En PR må komme fra Dependabot i samme repo, ha én verifisert commit fra Depend
 
 Majoroppdateringer, manglende metadata, endringer av Dependenator eller eSyfos workflow-repo, genererte workflow-lockfiler og ekstra commits krever gjennomgang. Utkast, konflikter, negative reviews og uavklarte eller feilede sjekker stopper automerge. Minst én påkrevd sjekk må ha bestått. Et manuelt eller planlagt Actions-resultat teller ikke som påkrevd PR-sjekk. Andre påkrevde sjekker kan være nøytrale eller hoppet over. GitHub må håndheve sjekker som ennå mangler. PR-er med GitHubs egen auto-merge aktivert avvises. Samme commit legges ikke tilbake i køen etter at den er tatt ut.
 
+Krever et aktivt regelsett godkjenning fra kodeeier og GitHub viser en utestående forespørsel til kodeeier, venter Dependenator før appen godkjenner. Det gjelder også i forhåndsvisningen. En frivillig forespørsel fra en CODEOWNERS-fil alene stopper ikke køen. GitHub håndhever fortsatt øvrige krav, inkludert klassisk grenbeskyttelse.
+
 ## Velg én måte å godkjenne på
 
 | `--automerge` | Hva får teamet? | Hva må teamet sette opp? |

@@ -24,6 +24,7 @@ function fixture(overrides = {}) {
   const decision = {
     id: 'PR_1', headRefOid: head, baseRefName: 'main', state: 'OPEN', isDraft: false,
     isInMergeQueue: false, isMergeQueueEnabled: true,
+    baseRef: { rules: { nodes: [], pageInfo: { hasNextPage: false } } },
     timelineItems: { pageInfo: { hasPreviousPage: false }, nodes: [] },
     commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts } } }] },
     ...data.decision,
