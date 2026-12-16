@@ -196,10 +196,15 @@ test('samme kommentar går fra venting via feil til grønt uten å miste vurderi
   assert.equal(failed.match(/Klar for review/g).length, 1)
   assert.ok(failed.includes('<!--\n' + ready + '\n-->'))
   assert.match(failed, /^- Kontroll av publiserte GitHub-sjekker og statuser: feilet$/m)
+  assert.match(failed, /Publiserte PR-sjekker og statuser \| ⚠️ feilet/)
+  assert.doesNotMatch(failed, /<details>/)
   env.CHECKS_RESULT = 'success'
   const passed = render(failed, '2')
   assert.equal(render(passed, '2'), passed)
   assert.match(passed, /✅ \*\*Klar for review\*\*/)
+  assert.equal(passed.match(/<details>/g).length, 1)
+  assert.doesNotMatch(passed, /⚠️ feilet/)
+  assert.equal(passed.replace(/<!--[\s\S]*?-->/g, '').match(/Klar for review/g).length, 1)
   for (const body of [failed, passed]) {
     assert.deepEqual(verify(body), assess)
     assert.equal(body.split(title).length, 2)

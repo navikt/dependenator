@@ -3,13 +3,22 @@
 Velgeren sjekker åpne PR-er fra Dependabot mot standardbranchen, eldste først. Den bruker ingen modell når køen er tom. Den tar med en rød sjekk, en feilet workflow eller en rød commit-status. En ventende godkjenning alene starter ingen analyse. Den behandler også oppdateringer utenfor versjonsreglene for automerge, selv når automerge er avslått.
 
 1. Velgeren binder vurderingen til en bestemt commit. En PR fra en fork avvises. Automatikken hopper over fremmede commits og utkast som den ikke har behandlet.
-2. Dependenator leser endringslogger, kode og feilede sjekker. Den vurderer om det er nok å oppdatere avhengigheten. Den kan foreslå og pushe en rettelse direkte på PR-branchen.
+2. Dependenator leser endringslogger, kode og resultater fra CI. Den vurderer om det er nok å oppdatere avhengigheten. Den kan foreslå og pushe en rettelse direkte på PR-branchen.
 3. I profilene med validering blir PR-en et utkast. En separat workflow bygger, tester og kontrollerer siste commit, inkludert en eventuell lockfilcommit. Vurdering og resultat havner i samme kommentar. Grønn validering, positiv vurdering og bekreftet konfliktfri PR kreves for å gjøre den klar til review.
 4. Les kommentaren og diffen. Kontroller særlig endringer i tester, bygg og tilgangsregler. Vanlige PR-sjekker kan vente på godkjenning i Actions etter en push. Godkjenn kjøringen når du har vurdert hva den kan kjøre og deploye. Rapporten lager ingen erstatningssjekker.
 
 **Én kommentar per vurdering.** `github-actions[bot]` viser først at kontrollene venter. Resultatene, lenken til kjøringen og neste steg erstatter ventestatusen i samme kommentar. Ny validering av vurderingen oppdaterer resultatene der. En ny analyse får sin egen kommentar, slik at du kan se hvilken kjøring som publiserte hver vurdering. Profilen `manual` gir veiledning om CI i stedet for en automatisk validering.
 
 Skriv `/dependenator` i en **ny** PR-kommentar for å prøve igjen. Skriv som personlig bruker med skrivetilgang. Kommandoen fungerer også på utkast og tidligere vurderte PR-er. En instruks kan ikke endre modell, filregler eller kjøre flere PR-er. I Actions kan du også starte én vurdering med PR-nummer.
+
+## Slik leser du vurderingen
+
+Les først statusen og hva endringen betyr for appen. Ved en fullført validering kan du åpne «Vis alle kontroller». Hvis noe feiler eller PR-CI venter på godkjenning, ser du kontrollene direkte. «Ingen registrerte feil» gjelder bare sjekker som allerede har rapportert. GitHub håndhever fortsatt kravene til fletting.
+
+- **Testet** skiller lokale resultater fra jobber som allerede har kjørt for PR-en. For en røykprøve eller ende-til-ende-test kan vurderingen vise hvor mange Playwright-tester jobben rapporterte på PR-commiten eller en testfletting. En grønn jobb sier alene ingenting om hvilke enkeltstående tester som ble kjørt. Resultater fra før en rettelse gjelder den tidligere koden.
+- **Oppfølging** beskriver usikkerhet og eventuelle manuelle steg. Dependenator kan vise til en annen åpen Dependabot-PR som dekker samme oppdatering. Den ser etter inntil tre nærliggende PR-er i samme økosystem, også utkast. Treff må bekreftes i diffen. Utvalget er ikke uttømmende.
+
+Disse oppslagene bruker eksisterende lesetilgang. De gir bare bakgrunn for vurderingen. Verken en oppsummering fra en testlogg eller et treff i en annen PR kan erstatte validering, godkjenning eller påkrevde sjekker.
 
 ## Oppsett
 

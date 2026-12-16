@@ -11,6 +11,7 @@ class AgentInstallTest < Minitest::Test
   steps = YAML.safe_load(File.read(shared).split(/^---\s*$/, 3).fetch(1)).fetch("pre-agent-steps")
   GUARD = steps.first
   DOWNLOAD = steps.find { |step| step["id"] == "install_tools" }
+  CONTEXT = steps.find { |step| step["id"] == "review_context" }
   NODE_VERSION_STEP = steps.find { |step| step["id"] == "node_version" }
   PNPM_SETUP = steps.find { |step| step.fetch("uses", "").start_with?("pnpm/action-setup@") }
   SETUP_NODE = steps.find { |step| step.fetch("uses", "").include?("actions/setup-node@") }
@@ -82,7 +83,7 @@ class AgentInstallTest < Minitest::Test
   end
 
   def test_uses_the_pinned_reader_without_tokens_or_repository_code
-    assert_includes DOWNLOAD.fetch("if"), "**/libs.versions.toml"
+    assert_includes BASE.fetch("if"), "**/libs.versions.toml"
     assert_equal File.read(File.join(SELECTOR, "flyway-notes.py")),
                  File.read(File.join(@root, "dependenator-tools/flyway-notes.py"))
     step = FLYWAY
@@ -94,13 +95,42 @@ class AgentInstallTest < Minitest::Test
     assert_equal true, step.fetch("continue-on-error")
   end
 
+  def test_context_is_optional_and_never_publishes_partial_output
+    assert_equal "steps.install_tools.outcome == 'success'", CONTEXT.fetch("if")
+    assert_equal true, CONTEXT.fetch("continue-on-error")
+    assert_equal %w[GH_TOKEN HEAD_SHA PR_NUMBER REPO], CONTEXT.fetch("env").keys.sort
+    assert_equal "${{ needs.pre_activation.outputs.head_sha }}", CONTEXT.dig("env", "HEAD_SHA")
+    assert_equal "${{ needs.pre_activation.outputs.pr_number }}", CONTEXT.dig("env", "PR_NUMBER")
+    refute_includes DOWNLOAD.fetch("if"), "hashFiles"
+    dir = File.join(@root, "agent")
+    Dir.mkdir(dir)
+    tools = File.join(@root, "dependenator-tools")
+    %w[ci-evidence.py related-prs.js].each do |name|
+      assert_equal File.read(File.join(SELECTOR, name)), File.read(File.join(tools, name))
+    end
+    File.write(File.join(tools, "ci-evidence.py"), "print('partial output')\nraise SystemExit(1)")
+    File.write(File.join(tools, "related-prs.js"), "console.log('[{\"number\":7}]')")
+    script = CONTEXT.fetch("run").sub("/tmp/gh-aw/agent", dir)
+    output = command("bash", "-c", script)
+    assert_includes output, "Mangler tilleggsinformasjon fra ci-evidence"
+    refute_includes output, "partial output"
+    assert_equal ["related-prs.json"], Dir.children(dir)
+    assert_equal '[{"number":7}]', File.read(File.join(dir, "related-prs.json")).strip
+    File.delete(File.join(dir, "related-prs.json"))
+    File.write(File.join(tools, "ci-evidence.py"), "print('{\"jobs\":[]}')")
+    File.write(File.join(tools, "related-prs.js"), "console.log('invalid json')")
+    output = command("bash", "-c", script)
+    assert_includes output, "Mangler tilleggsinformasjon fra related-prs"
+    assert_equal ["ci-evidence.json"], Dir.children(dir)
+  end
+
   def test_installs_using_the_selectors_artifact
     assert_equal "${{ needs.pre_activation.outputs.tools_artifact }}", DOWNLOAD.fetch("with").fetch("artifact-ids")
     assert_equal "${{ runner.temp }}/dependenator-tools", DOWNLOAD.fetch("with").fetch("path")
     assert_equal true, DOWNLOAD.fetch("with").fetch("merge-multiple")
     assert_includes DOWNLOAD.fetch("if"), "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
     assert_includes DOWNLOAD.fetch("if"), "needs.pre_activation.outputs.tools_artifact != ''"
-    assert_equal "steps.install_tools.outcome == 'success'", BASE.fetch("if")
+    assert_includes BASE.fetch("if"), "steps.install_tools.outcome == 'success' && hashFiles("
     assert_equal "steps.install_base.outputs.base != '' && steps.node_version.outcome == 'success'", INPUTS.fetch("if")
     assert_includes NODE_VERSION_STEP.fetch("if"), "hashFiles('pnpm-lock.yaml', 'package-lock.json')"
     assert_equal "steps.node_version.outcome == 'success'", SETUP_NODE.fetch("if")
@@ -117,8 +147,8 @@ class AgentInstallTest < Minitest::Test
     assert_equal "${{ steps.node_version.outputs.version }}", SETUP_NODE.fetch("with").fetch("node-version")
     upload = ACTION.find { |step| step["id"] == "tools" }
     assert_equal "${{ steps.collect.outputs.dir }}", upload.fetch("with").fetch("path")
-    assert_equal %w[check-pnpm-config.rb flyway-notes.py frozen-pnpm.cjs install-pnpm.sh lockfile.sh manifests.js node-version.js
-                    package-json.js prefetch-pnpm.sh registry-packages.rb],
+    assert_equal %w[check-pnpm-config.rb ci-evidence.py flyway-notes.py frozen-pnpm.cjs install-pnpm.sh lockfile.sh manifests.js node-version.js
+                    package-json.js prefetch-pnpm.sh registry-packages.rb related-prs.js],
                  Dir.children(File.join(@root, "dependenator-tools")).sort
 
     @env["HEAD_SHA"] = @env.fetch("GITHUB_SHA")

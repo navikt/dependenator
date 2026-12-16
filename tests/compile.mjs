@@ -36,7 +36,10 @@ for (const profile of profiles) {
       'navikt/dependenator/.github/workflows/shared/dependenator.md@' + ref,
       'navikt/dependenator/actions/automerge/selector@' + ref, 'frozen-pnpm.cjs', 'GH_AW_MAX_DAILY_AI_CREDITS: "1000"',
       'id: checkout_guard', 'id: flyway_notes', 'dependenator-tools/flyway-notes.py',
+      'id: review_context', 'ci-evidence.py', 'related-prs.js',
       'ALLOW_NAIS: ' + (profile.allowNais ? 'enabled' : 'disabled')]) assert.ok(lock.includes(marker), marker)
+    assert.ok(lock.indexOf('id: review_context') > lock.indexOf('id: install_tools'))
+    assert.ok(lock.indexOf('id: review_context') < lock.indexOf('git checkout -B "$HEAD_REF" "$HEAD_SHA"'))
     assert.equal(/^  schedule:/m.test(lock), profile.nightly !== false)
     assert.doesNotMatch(lock, /checks: write|DEPENDENATOR_APP_PRIVATE_KEY|DEPENDENATOR_COMMENTS|dependenator-automerge\.nav\.no/)
     const dir = join(root, '.github/workflows')
@@ -45,7 +48,8 @@ for (const profile of profiles) {
       jobs = YAML.safe_load(File.read(ARGV.fetch(0))).fetch('jobs')
       abort 'unexpected dispatch from finalize' if jobs.dig('finalize', 'permissions', 'actions') == 'write'
       agent = jobs.fetch('agent').fetch('permissions')
-      abort 'agent permissions' unless agent['checks'] == 'read' && agent.select { |_, level| level == 'write' }.keys == ['copilot-requests']
+      abort 'missing read access' unless %w[actions contents checks pull-requests].all? { |key| agent[key] == 'read' }
+      abort 'agent permissions' unless agent.select { |_, level| level == 'write' }.keys == ['copilot-requests']
       abort 'publisher' unless jobs.dig('safe_outputs', 'name') == 'safe_outputs'
       host = 'documentation.red-gate.com'
       domains = jobs.fetch('safe_outputs').fetch('steps').map { |s| s.dig('env', 'GH_AW_ALLOWED_DOMAINS') }.compact
