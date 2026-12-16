@@ -39,7 +39,9 @@ For et kombinert pnpm- og Gradle-repo kan disse feltene se slik ut.
 
 ## Forbruk
 
-Opus 5.5 brukes i alle genererte oppsett. Agenten har 300 kreditter per kjøring, trusselkontrollen har en egen grense på 200. Terskelen er 1 000 kreditter per workflow i et rullerende døgn. Den vurderes ved oppstart av nye kjøringer. Det er ingen felles organisasjonsgrense her. Actions-minutter kommer i tillegg. Se [GitHubs beskrivelse av forbruksgrenser](https://github.github.com/gh-aw/reference/cost-management/).
+Hver planlagte kjøring velger høyst én ny PR. Med standardoppsettet betyr det inntil to automatiske vurderinger per hverdag. Resten av køen venter til neste kjøring. En tom kø starter ingen modell. Manuelle bestillinger med `/dependenator` eller Actions kommer i tillegg.
+
+Opus 5.5 har en grense på 300 kreditter per vurdering og trusselkontrollen har sin egen grense på 200. [gh-aw hopper over døgnkontrollen ved `workflow_dispatch`](https://github.github.com/gh-aw/reference/cost-management/). Dette gjelder også når en tidsplan velger PR-en og starter vurderingen. Verdien `max-daily-ai-credits: 1000` gir derfor ingen garanti for samlet døgnforbruk. Actions-minutter kommer i tillegg.
 
 For å pause automatisk behandling, sett `nightly` til `false` og kjør `sync`. For å stoppe nye kjøringer med en gang, deaktiver workflowen i Actions. Bruk `gh aw logs dependenator --artifacts usage` for å undersøke forbruk. Kontroller også trusselkontrollens egen logg før du summerer.
 

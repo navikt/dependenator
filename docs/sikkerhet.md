@@ -32,7 +32,7 @@ flowchart TD
 | Endret kode eller rapport | Full SHA, kontroll av bundle og patch, vanlige tekstfiler, ny kontroll før push og validering av siste commit. Rapporten sjekker kjøring og publiserende jobb. | Endret SHA krever ny kontroll. Bygg som kjører PR-kode kan gi misvisende resultater. Bruk uavhengige påkrevde sjekker. |
 | Manglende sporbarhet | PR-kommentar er knyttet til kjøring og commit. Publisering etterkontrollerer tag og uforanderlighet. | Behold nødvendig historikk og kontroller auditloggen ved avvik. |
 | Datadeling | pnpm henter kjente private pakkenavn separat. Agenten får høyst 100 korte feillinjer per jobb fra inntil fem jobber. Vanlige sensitive mønstre filtreres. | Et filter kan overse verdier. Kontroller dataklassifisering, CI-logger, domener og tilgang til private pakker. |
-| Ukontrollert forbruk | Tom kø bruker ingen modell. Første forsøk, tidsgrenser, maksimalt én push per vurdering og felles kredittgrenser. | Overvåk nye forsøk og samlet forbruk på tvers av repoer. Terskelen per workflow er ingen organisasjonsgrense. |
+| Ukontrollert forbruk | Tom kø bruker ingen modell. Høyst én ny vurdering per planlagt kjøring og [grenser per jobb](agent.md). Manuelle bestillinger kommer i tillegg. | Overvåk nye forsøk og samlet forbruk på tvers av repoer. Terskelen per workflow er ingen organisasjonsgrense. |
 | Utvidede rettigheter | Agenten kan lese kode. Separate jobber publiserer, validerer og rapporterer. Aktiv automerge kontrollerer forventet commit og bruker teamets app eller den sentrale tjenesten. | GitHub håndhever beskyttelse av grener og miljøer. En appnøkkel gir tilgang til alle appens installasjoner. Unngå bypass. |
 
 ## App og eierskap

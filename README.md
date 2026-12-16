@@ -38,6 +38,6 @@ node ../dependenator/bin/dependenator.mjs init
 
 3. Gjennomgå endringene i én PR. Når de er på standardbranchen, skriv `/dependenator` i en åpen Dependabot-PR. Kontroller at kommentaren viser riktig commit og resultat før du godkjenner.
 
-**Standardvalg** er Opus 5.5, to runder på hverdager kl. 03.23 og 05.23 norsk tid og ingen endringer i Nais-manifester. Legg til `--no-nightly` i begge `init`-kommandoene for kun manuelle vurderinger. Modellen og kredittgrensene er felles.
+**Standardvalg** er Opus 5.5, inntil én ny vurdering per kjøring kl. 03.23 og 05.23 på hverdager (norsk tid) og ingen endringer i Nais-manifester. Legg til `--no-nightly` i begge `init`-kommandoene for kun manuelle vurderinger. Modellen og kredittgrensene er felles.
 
 [Profiler, forbruk og feilsøking](docs/agent.md) · [Automerge](docs/automerge.md) · [Bytte fra eSyfo og oppgradere](docs/migrering.md) · [Utvikling og test](docs/utvikling.md) · [Meld sikkerhetsfeil](SECURITY.md)

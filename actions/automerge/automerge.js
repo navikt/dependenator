@@ -256,7 +256,7 @@ function isDependabotPullRequest(pull) {
 
 // Runs with GITHUB_TOKEN and never approves. The output lists each pull request
 // that is ready to merge, bound to the head commit that passed every gate.
-async function findMergeCandidates({ github, context, core, now = new Date(), expectedSlug, preview = false }) {
+async function findMergeCandidates({ github, context, core, now = new Date(), expectedSlug, preview = false, wait = pause }) {
   const approver = preview ? null : approverLogin(expectedSlug)
   const { owner, repo } = context.repo
   const windowOpen = preview || isMergeWindowOpen(now)
@@ -265,20 +265,30 @@ async function findMergeCandidates({ github, context, core, now = new Date(), ex
   // Lists PRs on every base, so it also finds App approvals on retargeted PRs.
   const pulls = await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', per_page: 100 })
   const candidates = []
-  for (const pull of pulls.filter(isDependabotPullRequest)) {
-    const api = { github, owner, repo, pull_number: pull.number }
-    const log = (message) => core.info(`PR #${pull.number}: ${message}`)
+  const pending = []
+  async function inspect(number, expectedHeadSha) {
+    const api = { github, owner, repo, pull_number: number }
+    const log = (message) => core.info(`PR #${number}: ${message}`)
     try {
-      const gates = await checkMergeGates({ api, core, approver, windowOpen })
-      if (gates.ok) {
-        candidates.push({ number: pull.number, headSha: gates.headSha })
+      const gates = await checkMergeGates({ api, core, approver, windowOpen, expectedHeadSha })
+      if (preview && expectedHeadSha === undefined && gates.pendingHead) {
+        pending.push({ number, headSha: gates.pendingHead })
+      } else if (gates.ok) {
+        candidates.push({ number, headSha: gates.headSha })
         log(`ready to merge commit ${gates.headSha}`)
       } else {
         log(`not ready: ${gates.reason}`)
       }
     } catch (error) {
-      core.warning(`PR #${pull.number}: evaluation failed: ${error.message}`)
+      core.warning(`PR #${number}: evaluation failed: ${error.message}`)
     }
+  }
+  for (const pull of pulls.filter(isDependabotPullRequest)) await inspect(pull.number)
+  // GitHub recomputes mergeability asynchronously after a base change. In preview,
+  // wait once for the whole batch, then repeat all gates against the original head.
+  if (pending.length) {
+    await wait(MERGEABILITY_PAUSE_MS)
+    for (const { number, headSha } of pending) await inspect(number, headSha)
   }
   core.setOutput('candidates', JSON.stringify(candidates))
   return candidates
@@ -308,7 +318,8 @@ async function checkMergeGates({ api, core, approver, expectedHeadSha, windowOpe
   if (expectedHeadSha !== undefined && headSha !== expectedHeadSha) return blocked('the head commit changed')
   if (hasChangesRequested(reviews)) return blocked('a reviewer has requested changes')
   if (pull.mergeable !== true) {
-    return blocked(pull.mergeable === false ? 'has a merge conflict' : 'GitHub has not computed mergeability yet')
+    if (pull.mergeable === false) return blocked('has a merge conflict')
+    return { ...blocked('GitHub has not computed mergeability yet'), pendingHead: pull.mergeable === null ? headSha : undefined }
   }
 
   const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number, per_page: 100 })
@@ -659,7 +670,8 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
     return
   }
   const fromSelector = context.eventName === 'schedule' || context.actor === GITHUB_ACTIONS_LOGIN
-  if (!requested && (!allowQueue || !fromSelector || instruction)) {
+  // Only a scheduled run may select a new item. Dispatches always name one PR.
+  if (!requested && (!allowQueue || context.eventName !== 'schedule' || instruction)) {
     return core.setFailed('Oppgi et PR-nummer. Bare den aktiverte tidsplanen kan starte køen.')
   }
   if (requested && (!/^[1-9][0-9]*$/.test(requested) || !Number.isSafeInteger(Number(requested)))) {

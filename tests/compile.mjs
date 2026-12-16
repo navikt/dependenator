@@ -42,6 +42,7 @@ for (const profile of profiles) {
     execFileSync('zizmor', ['--offline', dir], { stdio: 'inherit' })
     execFileSync('ruby', ['-ryaml', '-e', `
       jobs = YAML.safe_load(File.read(ARGV.fetch(0))).fetch('jobs')
+      abort 'unexpected dispatch from finalize' if jobs.dig('finalize', 'permissions', 'actions') == 'write'
       agent = jobs.fetch('agent').fetch('permissions')
       abort 'agent permissions' unless agent['checks'] == 'read' && agent.select { |_, level| level == 'write' }.keys == ['copilot-requests']
       abort 'publisher' unless jobs.dig('safe_outputs', 'name') == 'safe_outputs'
