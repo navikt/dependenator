@@ -553,6 +553,54 @@ async function find(pulls, { now = TUESDAY, context = scheduled, ...options } = 
 }
 
 describe('findMergeCandidates', () => {
+  it('gives GitHub one shared pause in preview and rechecks only undecided PRs', async () => {
+    const pending = { mergeable: null }
+    const pulls = [
+      dependabotPr({ readsAs: [pending] }),
+      dependabotPr({ number: 2, mergeable: null }),
+      dependabotPr({ number: 3, mergeable: false }),
+      dependabotPr({ number: 4, draft: true, mergeable: null }),
+    ]
+    const fake = fakeGitHub({ pulls })
+    const reads = []
+    const pauses = []
+    const get = fake.actions.rest.pulls.get
+    fake.actions.rest.pulls.get = args => { reads.push(args.pull_number); return get(args) }
+    const candidates = await findMergeCandidates({ github: fake.actions, context: scheduled,
+      core: fakeCore(), preview: true, wait: async ms => pauses.push(ms) })
+    assert.deepEqual(candidates, [{ number: 1, headSha: HEAD }])
+    assert.deepEqual(reads, [1, 2, 3, 4, 1, 2])
+    assert.deepEqual(pauses, [3000])
+    assert.deepEqual(Object.values(fake.writes).flat(), [])
+  })
+
+  it('never reports a replaced head or a newly rejected PR after waiting', async () => {
+    for (const change of [
+      pull => { pull.head = { ...pull.head, sha: 'b'.repeat(40) } },
+      pull => { pull.reviews.push({ user: { login: 'reviewer' }, state: 'CHANGES_REQUESTED' }) },
+    ]) {
+      const pull = dependabotPr({ readsAs: [{ mergeable: null }] })
+      const fake = fakeGitHub({ pulls: [pull] })
+      const core = fakeCore()
+      const candidates = await findMergeCandidates({ github: fake.actions, context: scheduled, core,
+        preview: true, wait: async () => change(pull) })
+      assert.deepEqual(candidates, [])
+      assert.match(core.logs.at(-1), /head commit changed|reviewer has requested changes/)
+      assert.deepEqual(Object.values(fake.writes).flat(), [])
+    }
+  })
+
+  it('does not wait or promote an unknown merge status in live mode', async () => {
+    const pull = dependabotPr({ readsAs: [{ mergeable: null }] })
+    const fake = fakeGitHub({ pulls: [pull] })
+    const core = fakeCore()
+    const candidates = await findMergeCandidates({ github: fake.actions, context: scheduled, core,
+      now: TUESDAY, expectedSlug: 'sample-team-merge', wait: async () => assert.fail('unexpected retry') })
+    assert.deepEqual(candidates, [])
+    assert.deepEqual(core.warnings, [])
+    assert.deepEqual(Object.values(fake.writes).flat(), [])
+  })
+
   it('previews eligible PRs without credentials and never dismisses stale approvals', async () => {
     const fake = fakeGitHub({ pulls: [dependabotPr({ reviews: [
       { id: 19, state: 'APPROVED', user: { login: APP }, commit_id: 'b'.repeat(40) },
@@ -1141,7 +1189,11 @@ describe('selectDependenatorCandidate', () => {
   })
 
   it('rejects a queue request outside an enabled schedule', async () => {
-    for (const options of [{ allowQueue: false }, { context: { ...scheduled, eventName: 'workflow_dispatch', actor: 'maintainer' } }]) {
+    for (const options of [
+      { allowQueue: false },
+      { context: { ...scheduled, eventName: 'workflow_dispatch', actor: 'maintainer' } },
+      { context: { ...scheduled, eventName: 'workflow_dispatch', actor: 'github-actions[bot]' } },
+    ]) {
       const { core, writes } = await select([major()], { ...options, requested: '' })
       assert.equal(core.failures.length, 1)
       assert.deepEqual(Object.values(writes).flat(), [])

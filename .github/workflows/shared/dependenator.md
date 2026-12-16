@@ -1197,7 +1197,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: write
       pull-requests: write
     steps:
       # Etiketten settes sist, og bare når PR-en har fått en kommentar fra
@@ -1206,7 +1205,6 @@ jobs:
       # kjøring analyserer den nye commiten. Feiler et kall, stopper steget
       # uten etikett, så PR-en blir tatt igjen.
       - name: Bekreft kommentar og sett etiketten dependenator
-        id: label
         if: ${{ !cancelled() }}
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
@@ -1223,7 +1221,7 @@ jobs:
           script: |
             const {VALIDATED_SHA, PUSHED_SHA, FOLLOW_UP_RESULT, NIGHT_RESULT, AGENT_RESULT, CI_RESULT, GUARD_RESULT} = process.env
             if (process.env.CI_START === 'automatic') {
-              if (NIGHT_RESULT === 'success') return core.setOutput('labelled', 'true')
+              if (NIGHT_RESULT === 'success') return
               if (NIGHT_RESULT === 'failure') throw Error('Overlevering til validering feilet. Kjør de feilede jobbene på nytt.')
             } else if (AGENT_RESULT === 'skipped') return
             const {owner, repo} = context.repo
@@ -1289,20 +1287,6 @@ jobs:
             else if (comment.body !== body) await github.rest.issues.updateComment({owner, repo, comment_id: comment.id, body})
             if ((await current())?.head.sha !== head) return
             await github.rest.issues.addLabels({...issue, labels: ['dependenator']})
-            core.setOutput('labelled', 'true')
-      # Bare en automatisk bestilling fra velgeren fortsetter køen.
-      # En kommentar sender alltid en instruks, også uten fritekst.
-      - name: Start neste PR i køen
-        if: ${{ !cancelled() && steps.label.outputs.labelled == 'true' && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.actor_id == '41898282' && !github.event.inputs.instruction }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          WORKFLOW_REF: ${{ github.workflow_ref }}
-        run: |
-          set -euo pipefail
-          workflow_path=${WORKFLOW_REF%@*}
-          gh workflow run "${workflow_path##*/}" --repo "$REPO" --ref "$DEFAULT_BRANCH"
 
 ---
 

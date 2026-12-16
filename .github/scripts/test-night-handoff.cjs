@@ -167,11 +167,12 @@ test('bare rapportjobben i konsumentmalen kan bytte reviewstatus', () => {
   ])
 })
 
-test('bare en automatisk bestilling uten instruks kan starte neste PR', () => {
-  const ruby = 'puts YAML.safe_load(File.read(ARGV[0]).split(/^---\\s*$/, 3)[1]).fetch("jobs").fetch("finalize").fetch("steps").last.fetch("if")'
-  const condition = execFileSync('ruby', ['-ryaml', '-e', ruby, filename], { encoding: 'utf8' })
-  assert.ok(condition.includes("steps.label.outputs.labelled == 'true'"))
-  assert.ok(condition.includes("github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.actor_id == '41898282' && !github.event.inputs.instruction"))
+test('ferdig vurdering kan ikke starte neste PR i køen', () => {
+  const ruby = 'puts JSON.generate(YAML.safe_load(File.read(ARGV[0]).split(/^---\\s*$/, 3)[1]).fetch("jobs").fetch("finalize"))'
+  const job = JSON.parse(execFileSync('ruby', ['-ryaml', '-rjson', '-e', ruby, filename], { encoding: 'utf8' }))
+  assert.deepEqual(job.permissions, { 'pull-requests': 'write' })
+  assert.equal(job.steps.length, 1)
+  assert.doesNotMatch(job.steps[0].with.script, /createWorkflowDispatch/)
 })
 
 test('samme kommentar går fra venting via feil til grønt uten å miste vurdering eller avsender', async () => {
