@@ -1,15 +1,7 @@
 name: Release
 
-# Lager en semver-tag og en GitHub-release på gjeldende main-commit.
-# Oppgradering av alle produktreferanser skjer samlet med sync.
-
 on:
-  workflow_dispatch:
-    inputs:
-      version:
-        description: Ny versjon på formen vX.Y.Z, for eksempel v1.0.0.
-        required: true
-        type: string
+  workflow_call:
 
 permissions: {}
 
@@ -19,30 +11,31 @@ concurrency:
 
 jobs:
   verify:
-    if: github.repository == 'navikt/dependenator' && github.ref == 'refs/heads/main' && github.ref_protected
+    if: >-
+      github.repository == 'navikt/dependenator' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && github.ref_protected
     name: Bekreft sjekker på main
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: read # Bekreft kjøringer og jobber for samme commit
+      actions: read # Bekreft kjøring og jobber for samme commit
       security-events: read # Bekreft rapporter på main
     steps:
-      - &verify_main
-        name: Kontroller testene og CodeQL på valgt commit
+      - name: Kontroller testene og CodeQL på valgt commit
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          # Bare siste push til main i produktets egen workflow kan godkjenne utgivelsen.
-          runs=$(gh api "repos/$GH_REPO/actions/workflows/test.yaml/runs?branch=main&event=push&head_sha=$TARGET_SHA&per_page=1")
-          run=$(jq -er --arg sha "$TARGET_SHA" --arg repo "$GH_REPO" '
-            .workflow_runs[0] | select(.path == ".github/workflows/test.yaml" and
-              .head_sha == $sha and .head_branch == "main" and .head_repository.full_name == $repo and
-              .event == "push" and .status == "completed" and .conclusion == "success") |
-            .id | numbers' <<<"$runs") || {
-            echo "::error::Mangler grønn kjøring av Test Dependenator på main for $TARGET_SHA."
+          # Kontroller den pågående kjøringen. En eldre grønn kjøring er ikke nok.
+          run=$GITHUB_RUN_ID
+          gh api "repos/$GH_REPO/actions/runs/$run" |
+            jq -e --arg sha "$TARGET_SHA" --arg repo "$GH_REPO" --argjson run "$run" '
+              .id == $run and .path == ".github/workflows/test.yaml" and .event == "push" and
+              .head_branch == "main" and .head_repository.full_name == $repo and
+              .head_sha == $sha and .status == "in_progress"' >/dev/null || {
+            echo "::error::Forventet en pågående kjøring av Test Dependenator på main for $TARGET_SHA."
             exit 1
           }
           jobs=$(gh api "repos/$GH_REPO/actions/runs/$run/jobs?filter=latest&per_page=100")
@@ -76,56 +69,71 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: read # Gjenta kontrollen etter miljøgodkjenning
-      security-events: read # Bekreft at rapportene fortsatt er grønne
       contents: write # Opprett tag og utgivelse etter verifisering
     steps:
-      - *verify_main
-      - name: Lag tag og release
+      - name: Publiser neste versjon
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
           TARGET_SHA: ${{ github.sha }}
-          REF: ${{ github.ref }}
+          # Endre serien i en PR for å starte en ny minor- eller hovedversjon.
+          SERIES: v0.1
         run: |
           set -euo pipefail
-
-          if [[ "$REF" != "refs/heads/main" || "$GH_REPO" != "navikt/dependenator" || ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::Kjør workflowen på main i navikt/dependenator."
+          if [[ "$GITHUB_REF" != refs/heads/main || "$GH_REPO" != navikt/dependenator ||
+                ! "$TARGET_SHA" =~ ^[0-9a-f]{40}$ || ! "$SERIES" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Ugyldig gren, repo, commit eller versjonsserie."
             exit 1
           fi
 
-          if [[ ! "$VERSION" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Versjonen må være streng semver på formen vX.Y.Z, uten ledende nuller eller suffiks."
-            exit 1
+          # Les alle sider. API-feil eller en uventet utgivelse skal aldri tolkes som første utgivelse.
+          latest=$(gh api "repos/$GH_REPO/releases?per_page=100" --paginate --slurp | jq -er '
+            if type != "array" or length == 0 or any(.[]; type != "array") or
+               any(.[][]; (.draft | type) != "boolean" or (.prerelease | type) != "boolean")
+            then error("Ugyldig svar fra Releases") else . end |
+            [.[][] | select(.draft == false and .prerelease == false)] |
+            if length == 0 then "none"
+            elif all(.[]; .immutable == true and (.tag_name | test("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$")))
+            then max_by(.tag_name[1:] | split(".") | map(tonumber)) | .tag_name
+            else error("Forventet uforanderlige utgivelser med semver") end')
+
+          tag_commit() {
+            gh api "repos/$GH_REPO/commits/refs%2Ftags%2F$1" --jq .sha
+          }
+
+          version="$SERIES.0"
+          if [[ "$latest" != none ]]; then
+            previous=$(tag_commit "$latest")
+            [[ "$previous" =~ ^[0-9a-f]{40}$ ]]
+            if [[ "$previous" == "$TARGET_SHA" ]]; then
+              echo "$latest er allerede publisert på $TARGET_SHA." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [[ "${latest%.*}" == "$SERIES" ]]; then
+              version="$SERIES.$((${latest##*.} + 1))"
+            elif ! printf '%s\n' "$latest" "$version" | sort -V -C; then
+              echo "::error::Versjonsserien $SERIES er eldre enn $latest."
+              exit 1
+            fi
           fi
 
-          main_sha="$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tags=$(gh api "repos/$GH_REPO/git/matching-refs/tags/$version")
+          jq -e --arg ref "refs/tags/$version" 'type == "array" and all(.[]; .ref != $ref)' <<<"$tags" >/dev/null || {
+            echo "::error::Taggen $version er allerede i bruk. Kontroller tagg og utgivelse."
+            exit 1
+          }
+          main_sha=$(gh api "repos/$GH_REPO/git/ref/heads/main" --jq .object.sha)
+          [[ "$main_sha" =~ ^[0-9a-f]{40}$ ]]
           if [[ "$main_sha" != "$TARGET_SHA" ]]; then
-            echo "::error::main har flyttet seg fra $TARGET_SHA til $main_sha. Kjør workflowen på nytt."
-            exit 1
+            echo "main er oppdatert. Nyere kjøring overtar." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
           fi
 
-          existing="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$VERSION" \
-            --jq "[.[] | select(.ref == \"refs/tags/$VERSION\")] | length")"
-          if [[ "$existing" != "0" ]]; then
-            echo "::error::Taggen $VERSION finnes allerede."
-            exit 1
-          fi
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            echo "::error::Releasen $VERSION finnes allerede."
-            exit 1
-          fi
-
-          gh release create "$VERSION" \
-            --target "$TARGET_SHA" \
-            --title "$VERSION" \
-            --generate-notes
-
-          gh api "repos/$GH_REPO/releases/tags/$VERSION" --jq '.immutable' | grep -Fxq true || {
+          gh release create "$version" --target "$TARGET_SHA" --title "$version" --generate-notes
+          gh api "repos/$GH_REPO/releases/tags/$version" --jq '.immutable' | grep -Fxq true || {
             echo "::error::Utgivelsen finnes, men uforanderlighet er ikke bekreftet. Stopp utrulling."
             exit 1
           }
-          gh api "repos/$GH_REPO/commits/$VERSION" --jq '.sha' | grep -Fxq "$TARGET_SHA"
-          echo "Laget $VERSION på $TARGET_SHA." >> "$GITHUB_STEP_SUMMARY"
+          tag_commit "$version" | grep -Fxq "$TARGET_SHA"
+          echo "Laget $version på $TARGET_SHA." >> "$GITHUB_STEP_SUMMARY"
