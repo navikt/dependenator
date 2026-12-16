@@ -46,13 +46,22 @@ async function install() {
     const documents = metadata(dir)
     if (documents.size && fs.existsSync(path.join(dir, 'registry/serve'))) {
       const prefix = '/' + randomUUID() + '/'
+      // Match only the exact request paths for known packages. pnpm may
+      // encode the scope separator using either case.
+      const routes = new Map()
+      for (const [name, body] of documents) {
+        const [scope, pkg] = name.split('/')
+        for (const separator of ['/', '%2F', '%2f']) {
+          routes.set(prefix + scope + separator + pkg, body)
+        }
+      }
       server = http.createServer((req, res) => {
-        const name = req.url.startsWith(prefix) ? req.url.slice(prefix.length).replace(/%2f/i, '/') : ''
-        if (!['GET', 'HEAD'].includes(req.method) || !documents.has(name)) {
+        const body = routes.get(req.url)
+        if (!['GET', 'HEAD'].includes(req.method) || !body) {
           res.writeHead(404).end()
           return
         }
-        res.writeHead(200, { 'Content-Type': 'application/json' }).end(documents.get(name))
+        res.writeHead(200, { 'Content-Type': 'application/json' }).end(body)
       })
       server.listen(0, '127.0.0.1')
       await once(server, 'listening')

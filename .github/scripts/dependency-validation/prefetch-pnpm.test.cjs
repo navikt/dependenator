@@ -87,10 +87,19 @@ const fs = require('node:fs')
   assert.deepEqual(args, ['install', '--frozen-lockfile', '--ignore-scripts', '--ignore-pnpmfile'])
   const config = JSON.parse(fs.readFileSync(process.env.XDG_CONFIG_HOME + '/pnpm/config.yaml'))
   assert.deepEqual(config.registries[url], { prefix: 'gh', scopes: ['@navikt'] })
-  fs.writeFileSync('address', url)
-  const res = await fetch(url + '@navikt%2Fexample')
-  assert.equal((await res.json()).name, '@navikt/example')
-  assert.equal((await fetch(url + '@navikt%2Fother')).status, 404)
+  console.log(new URL(url).port)
+  for (const name of ['@navikt/example', '@navikt%2Fexample', '@navikt%2fexample']) {
+    const res = await fetch(url + name)
+    assert.equal(res.status, 200)
+    assert.equal((await res.json()).name, '@navikt/example')
+  }
+  const head = await fetch(url + '@navikt%2fexample', { method: 'HEAD' })
+  assert.equal(head.status, 200)
+  assert.equal(await head.text(), '')
+  for (const name of ['@navikt%2Fother', '@navikt%2Fexample%2fmore', '@navikt%252Fexample',
+    '@navikt%2Fexample?extra', '@navikt%2', '@nais%2fexample']) {
+    assert.equal((await fetch(url + name)).status, 404, name)
+  }
   assert.equal((await fetch(url + '@navikt%2Fexample', { method: 'PUT' })).status, 404)
   assert.equal((await fetch(new URL('/@navikt%2Fexample', url))).status, 404)
   if (process.env.FAIL === 'interrupt') {
@@ -107,16 +116,16 @@ const fs = require('node:fs')
     encoding: 'utf8', timeout: 10000,
   })
   assert.ok(!fs.readdirSync(root).some(s => s.startsWith('pnpm-config-')))
-  const address = path.join(root, 'address')
-  return { ...result, url: fs.existsSync(address) ? fs.readFileSync(address, 'utf8') : null }
+  return result
 }
 
 test('the temporary registry is read-only, exact and closes on success, failure and cancellation', async t => {
   for (const [fail, status] of [[false, 0], [true, 42], ['interrupt', 1]]) {
     const result = frozen(t, { fail })
     assert.equal(result.status, status, result.stdout + result.stderr)
-    assert.ok(result.url)
-    await assert.rejects(fetch(result.url + '@navikt%2Fexample'))
+    const port = Number(result.stdout.trim())
+    assert.ok(Number.isInteger(port) && port > 0 && port <= 65535)
+    await assert.rejects(fetch('http://127.0.0.1:' + port + '/'), error => error.cause?.code === 'ECONNREFUSED')
   }
 })
 
@@ -125,6 +134,6 @@ test('the registry and installer stay off for a changed integrity or tarball', t
     const result = frozen(t, { mutate: dist => { dist[key] += '-changed' } })
     assert.equal(result.status, 1)
     assert.match(result.stderr, /stemmer ikke med GitHub Packages/)
-    assert.equal(result.url, null)
+    assert.equal(result.stdout, '')
   }
 })
