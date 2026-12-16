@@ -45,6 +45,9 @@ test('a no-change assessment names the validated commit, preserves the analysis 
   assert.deepEqual(f.writes, ['comment', 'ready'])
   assert.match(f.comment.body, /✅ \*\*Klar for review\*\* .*uten kodeendring/)
   assert.match(f.comment.body, /Deploy til dev med etterkontroll \| — ikke kjørt/)
+  assert.match(f.comment.body, /<details>\n<summary>.*<\/summary>\n\n\| Kontroll i valideringen .*[\s\S]*\n\n<\/details>/)
+  assert.match(f.comment.body, /Publiserte PR-sjekker og statuser \| Ingen registrerte feil/)
+  assert.ok(f.comment.body.indexOf('</details>') < f.comment.body.indexOf('Vurderingen av migreringen.'))
   assert.ok(!f.comment.body.includes('Avventer validering'))
   assert.ok(f.comment.body.startsWith('<!-- dependency-validation-result 102 1 -->'))
   assert.ok(f.comment.body.indexOf('Klar for review') < f.comment.body.indexOf('Vurderingen av migreringen.'))
@@ -180,6 +183,9 @@ test('PR CI waiting for approval is reported without synthesizing successful che
   assert.deepEqual(f.writes, ['comment', 'ready'])
   assert.match(f.comment.body, /venter på godkjenning/)
   assert.match(f.comment.body, /erstatter ingen/)
+  assert.match(f.comment.body, /Publiserte PR-sjekker og statuser \| ⏳ PR-CI venter på godkjenning/)
+  assert.doesNotMatch(f.comment.body, /<details>|Ingen registrerte feil|✅ \*\*Klar for review/)
+  assert.match(f.comment.body, /^- Kontroll av publiserte GitHub-sjekker og statuser: bestått$/m)
 })
 
 test('an unknown merge status and a late conflict cannot promote the PR', async () => {

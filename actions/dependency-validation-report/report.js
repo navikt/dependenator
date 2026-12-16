@@ -87,18 +87,29 @@ function summary(env, assessed, runUrl, { conflict = false, unknown = false, wai
       : '✅ **Klar for review** · Kontrollene besto etter rettelsen. Se gjennom endringene før godkjenning.'
   }
   const result = value => STATUS.get(value) ?? 'mangler resultat'
-  const controls = [
-    ['Bygg og tester', build], ['GitHub-sjekker og statuser', env.CHECKS_RESULT], ['Code Scanning', scan],
-    ['Test av kjørende app', smoke], ['Deploy til dev med etterkontroll', deploy],
-  ]
-  const lines = controls.map(([label, value]) => {
+  const display = value => {
     const symbol = value === 'success' ? '✅' : value === 'skipped' ? '—' : '⚠️'
-    return `| ${label} | ${symbol} ${result(value)} |`
-  })
+    return `${symbol} ${result(value)}`
+  }
+  // The external check also succeeds when nothing has reported yet.
+  const published = env.CHECKS_RESULT === 'success'
+    ? (waiting ? '⏳ PR-CI venter på godkjenning' : 'Ingen registrerte feil')
+    : display(env.CHECKS_RESULT)
+  const table = [
+    '| Kontroll i valideringen | Resultat |', '| --- | --- |',
+    `| Bygg og tester | ${display(build)} |`,
+    `| Publiserte PR-sjekker og statuser | ${published} |`,
+    `| Code Scanning | ${display(scan)} |`,
+    `| Test av kjørende app | ${display(smoke)} |`,
+    `| Deploy til dev med etterkontroll | ${display(deploy)} |`,
+  ]
+  const details = complete && !waiting
+    ? ['<details>', '<summary>Vis alle kontroller</summary>', '', ...table, '', '</details>']
+    : table
   const body = [
     '## <img src="https://raw.githubusercontent.com/navikt/dependenator/c042f2cec988fc46d433a718a4cfe558b9c88921/docs/assets/dependenator.png" width="36" height="36" align="absmiddle" alt=""> Dependenator', '', status, '',
-    '| Kontroll | Resultat |', '| --- | --- |', ...lines, '',
     `[Se valideringen](${runUrl}) · ${env.VALIDATED_HEAD === env.EXPECTED_HEAD ? 'Commit' : 'Forespurt commit'} \`${env.EXPECTED_HEAD.slice(0, 12)}\``,
+    '', ...details,
     // Velgeren bruker denne linjen ved ny validering når PR-sjekkene blir grønne.
     '<!--', `- Kontroll av publiserte GitHub-sjekker og statuser: ${result(env.CHECKS_RESULT)}`, '-->',
   ].join('\n')
