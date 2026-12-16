@@ -35,6 +35,7 @@ for (const profile of profiles) {
     for (const marker of ['GH_AW_WORKFLOW_ID: "dependenator"', 'claude-opus-5.5', '/dependenator',
       'navikt/dependenator/.github/workflows/shared/dependenator.md@' + ref,
       'navikt/dependenator/actions/automerge/selector@' + ref, 'frozen-pnpm.cjs', 'GH_AW_MAX_DAILY_AI_CREDITS: "1000"',
+      'id: checkout_guard', 'id: flyway_notes', 'dependenator-tools/flyway-notes.py',
       'ALLOW_NAIS: ' + (profile.allowNais ? 'enabled' : 'disabled')]) assert.ok(lock.includes(marker), marker)
     assert.equal(/^  schedule:/m.test(lock), profile.nightly !== false)
     assert.doesNotMatch(lock, /checks: write|DEPENDENATOR_APP_PRIVATE_KEY|DEPENDENATOR_COMMENTS|dependenator-automerge\.nav\.no/)

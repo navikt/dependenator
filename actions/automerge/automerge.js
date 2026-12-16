@@ -665,6 +665,11 @@ const RED_CI_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure'])
 // human. The newest Copilot review of the same update, if any, is context.
 async function selectDependenatorCandidate({ github, context, core, requested, instruction = '', defaultBranch, workflowFile, allowQueue = false, wait = pause, now = new Date() }) {
   const { owner, repo } = context.repo
+  // Selection is the only source of the PR checkout. Never accept a caller override.
+  if (context.eventName === 'workflow_dispatch' && context.payload?.inputs?.aw_context) {
+    core.setFailed('Dependenator velger selv hvilken PR som skal vurderes. La aw_context stå tom.')
+    return
+  }
   if (context.eventName === 'issue_comment') {
     await startDependenatorFromCommand({ github, context, core, defaultBranch, workflowFile })
     return

@@ -1188,6 +1188,15 @@ describe('selectDependenatorCandidate', () => {
     await assert.rejects(select([pull]), /Server Error/)
   })
 
+  it('rejects caller-supplied checkout context before selecting a PR', async () => {
+    const { core, writes } = await select([major()], {
+      context: { ...scheduled, eventName: 'workflow_dispatch', payload: { inputs: { aw_context: '{}' } } },
+    })
+    assert.match(core.failures[0], /aw_context/)
+    assert.deepEqual(core.outputs, {})
+    assert.deepEqual(Object.values(writes).flat(), [])
+  })
+
   it('rejects a queue request outside an enabled schedule', async () => {
     for (const options of [
       { allowQueue: false },

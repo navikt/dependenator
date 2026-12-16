@@ -9,10 +9,12 @@ require "yaml"
 class AgentInstallTest < Minitest::Test
   shared = File.expand_path("../workflows/shared/dependenator.md", __dir__)
   steps = YAML.safe_load(File.read(shared).split(/^---\s*$/, 3).fetch(1)).fetch("pre-agent-steps")
+  GUARD = steps.first
   DOWNLOAD = steps.find { |step| step["id"] == "install_tools" }
   NODE_VERSION_STEP = steps.find { |step| step["id"] == "node_version" }
   PNPM_SETUP = steps.find { |step| step.fetch("uses", "").start_with?("pnpm/action-setup@") }
   SETUP_NODE = steps.find { |step| step.fetch("uses", "").include?("actions/setup-node@") }
+  FLYWAY = steps.find { |step| step["id"] == "flyway_notes" }
   BASE = steps.find { |step| step["id"] == "install_base" }
   INPUTS = steps.find { |step| step["id"] == "install_inputs" }
   PREFETCH = steps.find { |step| step["id"] == "prefetch_pnpm" }
@@ -69,6 +71,29 @@ class AgentInstallTest < Minitest::Test
     command("git", *args)
   end
 
+  def test_checks_the_default_checkout_before_setup
+    assert_equal "checkout_guard", GUARD.fetch("id")
+    git("update-ref", "refs/remotes/origin/#{@env.fetch('HEAD_REF')}", @env.fetch("HEAD_SHA"))
+    step_output(GUARD)
+    git("switch", "-q", @env.fetch("HEAD_REF"))
+    output, status = Open3.capture2e(@env, "bash", "-c", GUARD.fetch("run"), chdir: @repo)
+    refute status.success?
+    assert_includes output, "standardbranchens commit"
+  end
+
+  def test_uses_the_pinned_reader_without_tokens_or_repository_code
+    assert_includes DOWNLOAD.fetch("if"), "**/libs.versions.toml"
+    assert_equal File.read(File.join(SELECTOR, "flyway-notes.py")),
+                 File.read(File.join(@root, "dependenator-tools/flyway-notes.py"))
+    step = FLYWAY
+    assert_equal %w[BASE_SHA HEAD_SHA], step.fetch("env").keys.sort
+    assert_equal "${{ steps.install_base.outputs.base }}", step.dig("env", "BASE_SHA")
+    assert_equal "${{ needs.pre_activation.outputs.head_sha }}", step.dig("env", "HEAD_SHA")
+    assert_includes step.fetch("run"), "git diff --no-ext-diff --no-textconv"
+    assert_includes step.fetch("run"), 'python3 -I -B "$RUNNER_TEMP/dependenator-tools/flyway-notes.py"'
+    assert_equal true, step.fetch("continue-on-error")
+  end
+
   def test_installs_using_the_selectors_artifact
     assert_equal "${{ needs.pre_activation.outputs.tools_artifact }}", DOWNLOAD.fetch("with").fetch("artifact-ids")
     assert_equal "${{ runner.temp }}/dependenator-tools", DOWNLOAD.fetch("with").fetch("path")
@@ -76,7 +101,9 @@ class AgentInstallTest < Minitest::Test
     assert_includes DOWNLOAD.fetch("if"), "github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
     assert_includes DOWNLOAD.fetch("if"), "needs.pre_activation.outputs.tools_artifact != ''"
     assert_equal "steps.install_tools.outcome == 'success'", BASE.fetch("if")
-    assert_equal "steps.install_base.outputs.base != ''", INPUTS.fetch("if")
+    assert_equal "steps.install_base.outputs.base != '' && steps.node_version.outcome == 'success'", INPUTS.fetch("if")
+    assert_includes NODE_VERSION_STEP.fetch("if"), "hashFiles('pnpm-lock.yaml', 'package-lock.json')"
+    assert_equal "steps.node_version.outcome == 'success'", SETUP_NODE.fetch("if")
     assert_equal "steps.install_inputs.outputs.tool == 'pnpm'", PREFETCH.fetch("if")
     assert_equal "steps.install_inputs.outputs.tool == 'npm'", NPM.fetch("if")
     assert_equal "steps.prefetch_pnpm.outputs.ready == 'true'", FROZEN.fetch("if")
@@ -90,7 +117,7 @@ class AgentInstallTest < Minitest::Test
     assert_equal "${{ steps.node_version.outputs.version }}", SETUP_NODE.fetch("with").fetch("node-version")
     upload = ACTION.find { |step| step["id"] == "tools" }
     assert_equal "${{ steps.collect.outputs.dir }}", upload.fetch("with").fetch("path")
-    assert_equal %w[check-pnpm-config.rb frozen-pnpm.cjs install-pnpm.sh lockfile.sh manifests.js node-version.js
+    assert_equal %w[check-pnpm-config.rb flyway-notes.py frozen-pnpm.cjs install-pnpm.sh lockfile.sh manifests.js node-version.js
                     package-json.js prefetch-pnpm.sh registry-packages.rb],
                  Dir.children(File.join(@root, "dependenator-tools")).sort
 

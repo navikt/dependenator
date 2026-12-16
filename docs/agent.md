@@ -37,6 +37,12 @@ For et kombinert pnpm- og Gradle-repo kan disse feltene se slik ut.
 
 `gradleDirectory` velger Gradle-bygget for CodeQL. `command` må teste også øvrige delprosjekter. Bruk `instructions` til korte, repospesifikke byggeinstrukser. `network` utvider nettverkstilgang med eksplisitte domenenavn. Sett `allowNais` til `true` bare når teamet vil la Dependenator foreslå endringer i Nais-manifester. Standardinnstillingen avviser slike forsøk før push.
 
+## Endringslogger
+
+Dependenator ser etter versjonsnotater på GitHub og sammenligner berørte API-er når dokumentasjonen er ufullstendig. Ved oppgradering av Flyway i Gradle kan den hente [versjonsnotater for Flyway Engine](https://documentation.red-gate.com/flyway/release-notes-and-older-versions/release-notes-for-flyway-engine) før vurderingen. Forespørselen går til én fast adresse uten pålogging, omdirigering eller data fra repoet. Bare tekst fra det aktuelle versjonsintervallet blir tilgjengelig for vurderingen. Innholdet behandles som ubetrodde data.
+
+Hvis en kilde mangler, skal kommentaren beskrive hva som er kontrollert og hva som fortsatt er usikkert. Testresultater og versjonsnotater svarer på ulike spørsmål.
+
 ## Forbruk
 
 Hver planlagte kjøring velger høyst én ny PR. Med standardoppsettet betyr det inntil to automatiske vurderinger per hverdag. Resten av køen venter til neste kjøring. En tom kø starter ingen modell. Manuelle bestillinger med `/dependenator` eller Actions kommer i tillegg.

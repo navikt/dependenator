@@ -7,4 +7,5 @@ node --test actions/automerge/*.test.js actions/automerge/selector/*.test.js \
 ruby .github/scripts/dependency-validation/registry-packages.test.rb
 ruby .github/scripts/test-agent-install.rb
 ruby .github/scripts/test-agent-workflow.rb
+python3 -I -B actions/automerge/selector/test_flyway_notes.py
 ruby tests/controls.rb
