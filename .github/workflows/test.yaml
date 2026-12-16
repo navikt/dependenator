@@ -130,3 +130,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node tests/compile.mjs
+
+  release:
+    needs: [codeql, test, compile]
+    if: >-
+      github.repository == 'navikt/dependenator' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      needs.codeql.result == 'success' && needs.test.result == 'success' && needs.compile.result == 'success'
+    permissions:
+      actions: read # Kontroller alle seks jobber i denne kjøringen
+      security-events: read # Kontroller analyser på main
+      contents: write # Bare publiseringsjobben får skrive
+    uses: $/.github/workflows/release.yaml
