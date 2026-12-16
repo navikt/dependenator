@@ -43,10 +43,13 @@ test('a no-change assessment names the validated commit, preserves the analysis 
   await f.invoke()
   await f.invoke()
   assert.deepEqual(f.writes, ['comment', 'ready'])
-  assert.match(f.comment.body, /Vurdert som trygg å ta til review uten kodeendring/)
-  assert.match(f.comment.body, /Deploy til dev med etterkontroll: ikke kjørt/)
+  assert.match(f.comment.body, /✅ \*\*Klar for review\*\* .*uten kodeendring/)
+  assert.match(f.comment.body, /Deploy til dev med etterkontroll \| — ikke kjørt/)
   assert.ok(!f.comment.body.includes('Avventer validering'))
-  assert.ok(f.comment.body.startsWith('Vurderingen av migreringen.'))
+  assert.ok(f.comment.body.startsWith('<!-- dependency-validation-result 102 1 -->'))
+  assert.ok(f.comment.body.indexOf('Klar for review') < f.comment.body.indexOf('Vurderingen av migreringen.'))
+  assert.match(f.comment.body, /Commit `aaaaaaaaaaaa`/)
+  assert.match(f.comment.body, /^- Kontroll av publiserte GitHub-sjekker og statuser: bestått$/m)
   assert.ok(f.comment.body.endsWith(`<!-- dependenator-head ${sha} -->`))
 })
 
@@ -54,7 +57,7 @@ test('the generated lock commit is the reviewed head after a change', async () =
   const f = fixture({ initial: other })
   await f.invoke()
   assert.deepEqual(f.writes, ['comment', 'ready'])
-  assert.match(f.comment.body, /Endringene er klare/)
+  assert.match(f.comment.body, /✅ \*\*Klar for review\*\* .*etter rettelsen/)
   assert.ok(!f.comment.body.includes('uten kodeendring'))
 })
 
@@ -65,7 +68,8 @@ test('failed or missing results, wrong SHA or a manual verdict stay draft even a
     Object.assign(f.env, changes)
     await f.invoke()
     assert.deepEqual(f.writes, ['comment', 'draft'])
-    assert.ok(!f.comment.body.includes('Vurdert som trygg'))
+    assert.doesNotMatch(f.comment.body, /✅ \*\*Klar for review/)
+    assert.match(f.comment.body, /Trenger manuell oppfølging|Valideringen er ufullstendig|Commit ikke bekreftet/)
   }
 })
 
@@ -152,7 +156,7 @@ test('a repo with no configured runtime smoke reports it explicitly', () => {
   const { env } = fixture()
   const result = summary({ ...env, PROFILE: 'gradle', SMOKE_RESULT: 'skipped' }, { initial: sha, verdict: 'ready' }, 'https://github.com')
   assert.equal(result.ready, true)
-  assert.match(result.body, /Test av kjørende applikasjon: ikke kjørt/)
+  assert.match(result.body, /Test av kjørende app \| — ikke kjørt/)
 })
 
 test('a newer authenticated assessment on the same commit takes precedence', async () => {
@@ -189,80 +193,15 @@ test('an unknown merge status and a late conflict cannot promote the PR', async 
   }
 })
 
-function appFixture(options) {
-  const f = fixture(options)
-  f.env.COMMENT_ID = 'app'
-  f.env.DEPENDENATOR_COMMENTS = '88:77:dep-test'
-  f.comment.user = { id: 77, login: 'dep-test[bot]' }
-  f.comment.performed_via_github_app.id = 88
-  const review = f.comment.body.split('\n').filter(line => !line.startsWith('<!-- gh-aw-execution:')).join('\n')
-  const heading = '<!-- dependenator-status 100 102 1 -->\n### Dependenator · Klar for review\n\n'
-  f.comment.body = heading + updateBody(review, 'Validering bestått.', '102', '1')
-  f.github.paginate = async () => [structuredClone(f.comment)]
-  return f
-}
-
-test('Appen eier kommentaren også ved ny kjøring av bare rapportjobben', async () => {
-  for (const id of ['app', '22']) {
-    const f = appFixture({ initial: other })
-    f.env.COMMENT_ID = id
-    f.env.GITHUB_RUN_ATTEMPT = '2'
-    await f.invoke()
-    await f.invoke()
-    assert.deepEqual(f.writes, ['ready'])
-  }
-})
-
-test('Bare bekreftet app, riktig jobb og én entydig kommentar kan endre draft-status', async () => {
-  for (const change of [
-    f => { f.env.DEPENDENATOR_COMMENTS = 'true' }, f => { f.env.COMMENT_ID = '23' },
-    f => { f.comment.user.id++ }, f => { f.comment.user.login = 'other[bot]' },
-    f => { f.comment.performed_via_github_app.id++ }, f => { f.comment.issue_url += '0' },
-    f => { f.analysisRun.head_repository.id++ }, f => { f.github.paginate = async () => [f.comment, f.comment] },
-    f => { f.comment.body = f.comment.body.replace('100 102 1', '100 101 1') },
-    f => { f.comment.body = f.comment.body.replace('result 102 1', 'result 102 2') },
-    f => { f.comment.body = f.comment.body.replace('validation 100', 'validation 99') },
-    f => { f.comment.body = f.comment.body.replace(sha, other) },
-    f => { f.comment.body = f.comment.body.replace('**Vurdering:**', '**Anbefaling:**') },
-    f => { f.comment.body += '\n<!-- dependenator-head ' + sha + ' -->' },
-    f => { f.comment.body = f.comment.body.replace('Validering bestått.', '<!-- dependency-validation-result 102 1 -->') },
-    f => { f.comment.body = f.comment.body.replace('<!-- /dependency-validation-result -->', '') },
+test('a later failed assessment on the current commit blocks a stale promotion', async () => {
+  for (const [run, head, initial, late, expected] of [
+    ['101', '', sha, false, []], ['101', sha, other, false, []], ['101', sha, other, true, ['comment']],
+    ['99', sha, sha, false, ['comment', 'ready']], ['101', other, other, false, ['comment', 'ready']],
   ]) {
-    const f = appFixture()
-    change(f)
-    await assert.rejects(f.invoke)
-    assert.deepEqual(f.writes, [])
-  }
-})
-
-test('Appen og de faktiske sjekkene må begge bekrefte at PR-en er klar', async () => {
-  for (const change of [
-    f => { f.env.BUILD_RESULT = 'failure' }, f => { f.env.VALIDATED_HEAD = other },
-    f => { f.pull.mergeable = null }, f => { f.pull.mergeable_state = 'dirty' },
-    f => { f.comment.body = f.comment.body.replace('### Dependenator · Klar for review', '### Dependenator · Klar for review?') },
-    f => { f.comment.body = f.comment.body.replace(' ready -->', ' manual -->') },
-  ]) {
-    const f = appFixture({ draft: false })
-    change(f)
+    const f = fixture()
+    const stop = `<!-- dependenator-uten-analyse ${run}${head ? ' ' + head : ''} -->\nManuell oppfølging.\n<!-- dependenator-head ${initial} -->`
+    f.github.paginate = async () => late && !f.writes.length ? [] : [{ ...f.comment, id: 23, body: stop }]
     await f.invoke()
-    assert.deepEqual(f.writes, ['draft'])
+    assert.deepEqual(f.writes, expected)
   }
-})
-
-test('Nyere vurdering, redigert kommentar eller flyttet head stanser gammel rapport', async () => {
-  for (const change of [
-    ...['101 101 1', '100 103 1', '100 102 2'].map(order => f => { f.comment.body = f.comment.body.replace('100 102 1', order) }),
-    f => { f.github.rest.issues.getComment = async () => ({ data: { ...f.comment, body: 'Endret' } }) },
-    f => { f.github.rest.issues.getComment = async () => { f.pull.head.sha = other; return { data: f.comment } } },
-  ]) {
-    const f = appFixture()
-    change(f)
-    await f.invoke()
-    assert.deepEqual(f.writes, [])
-  }
-  const f = appFixture()
-  const toggle = f.github.graphql
-  f.github.graphql = async query => { await toggle(query); f.pull.head.sha = other }
-  await f.invoke()
-  assert.deepEqual(f.writes, ['ready', 'draft'])
 })

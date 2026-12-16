@@ -2,7 +2,6 @@ FROM gcr.io/distroless/nodejs24-debian13:nonroot@sha256:5fdb66b60fd1637afb585b52
 
 WORKDIR /app
 COPY actions/automerge/automerge.js ./actions/automerge/
-COPY actions/dependency-validation-report/report.js ./actions/dependency-validation-report/
 COPY service/*.mjs service/policy.json ./service/
 
 ENV NODE_ENV=production

@@ -403,6 +403,9 @@ safe-outputs:
        "*.json", "**/*.json", "*.snap", "**/*.snap", "*.kt", "**/*.kt", "*.java", "**/*.java",
        "build.gradle.kts", "**/build.gradle.kts", "**/libs.versions.toml", "package.json",
        "nais/**", "**/nais/**", ".nais/**"]
+  add-comment:
+    target: ${{ github.event.inputs.pr-number }}
+    max: 1
 
 jobs:
   pre-activation:
@@ -924,170 +927,85 @@ jobs:
       pull-requests: write
     steps:
       - name: Gi CI-instruks for gjeldende head
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.inputs.pr-number }}
-          RUN_ID: ${{ github.run_id }}
           PUSHED_SHA: ${{ needs.safe_outputs.outputs.push_commit_sha }}
           TREE: ${{ needs.package_guard.outputs.tree }}
-          HEAD_SHA: ${{ needs.lockfile_push.outputs.head_sha || needs.safe_outputs.outputs.push_commit_sha }}
+          FINAL: ${{ needs.lockfile_push.outputs.head_sha }}
           LOCKFILE: ${{ needs.package_guard.outputs.lockfile }}
           FOLLOW_UP_RESULT: ${{ needs.lockfile_push.result }}
           CI_START: ${{ github.aw.import-inputs.ci-start }}
-        run: |
-          set -euo pipefail
-          [ "$CI_START" != automatic ] || exit 0
-          pr=$(gh pr view "$NUMBER" --repo "$REPO" --json headRefOid,isDraft,state)
-          if ! jq -e --arg head "$HEAD_SHA" '.headRefOid == $head and .state == "OPEN"' <<< "$pr" >/dev/null; then
-            echo "PR-en er lukket eller har fått en annen head. Hopper over CI-instruksen."
-            exit 0
-          fi
-          export PREFIX="<!-- dependenator-ci $RUN_ID "
-          marker="$PREFIX$HEAD_SHA -->"
-          if [ -n "$TREE" ] && [ "$FOLLOW_UP_RESULT" != success ]; then
-            message="**Ikke start CI.** Workflowen kunne ikke bekrefte den ferdige lockfila på $HEAD_SHA. Kjør de feilede jobbene på nytt, eller kontroller og oppdater lockfila manuelt."
-          else
-            note=
-            if [ "$HEAD_SHA" != "$PUSHED_SHA" ]; then note=" Workflowen har oppdatert $LOCKFILE i $HEAD_SHA."; fi
-            if [ "$CI_START" = ready-for-review ]; then
-              if jq -e '.isDraft' <<< "$pr" >/dev/null; then
-                start_ci="Les diffen og trykk **Ready for review**."
-              else
-                start_ci="Hvis CI mangler på denne commiten, konverter PR-en til draft og trykk deretter **Ready for review**."
-              fi
-              start_ci="$start_ci Når PR-bygg deployer til dev, blir også denne branchen deployet."
-            else
-              start_ci='Les diffen og push en tom commit til branchen for å starte CI, for eksempel med `git commit --allow-empty -m "Kjør CI"`. Unngå manuell **Build and deploy** på branchen, da den kan deploye til dev.'
-            fi
-            message="Dependenator har pushet $PUSHED_SHA.$note CI starter ikke automatisk. $start_ci Et menneske må godkjenne PR-en."
-          fi
-          # Oppdater også en tidligere feilmelding hvis omkjøringen lyktes.
-          id=$(gh api --paginate "repos/$REPO/issues/$NUMBER/comments?per_page=100" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.PREFIX))) | .id' | tail -n 1)
-          body="$marker"$'\n'"$message"
-          if [ -n "$id" ]; then
-            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$body" >/dev/null
-          else
-            printf '%s\n' "$body" | gh pr comment "$NUMBER" --repo "$REPO" --body-file -
-          fi
-  # Skriver hvorfor package_guard stoppet pushen. Kommentaren har samme markør
-  # som reservekommentaren i finalize, så finalize legger bare til head-markøren
-  # og etiketten.
-  package_guard_report:
-    needs: [activation, package_guard, validated]
-    if: ${{ !cancelled() && needs.package_guard.result == 'failure' && (vars.DEPENDENATOR_COMMENTS == '' || needs.validated.outputs.ci_start != 'automatic') }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      pull-requests: write
-    steps:
-      - name: Forklar hvorfor pushen ble stoppet
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          NUMBER: ${{ github.event.inputs.pr-number }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          case "$NUMBER" in ''|*[!0-9]*) echo "::error::Ugyldig PR-nummer"; exit 1;; esac
-          gh pr comment "$NUMBER" --repo "$REPO" --body-file - <<EOF
-          <!-- dependenator-uten-analyse $RUN_ID -->
-          Dependenator stoppet pushen, fordi validering av endringene eller klargjøring av lockfila feilet. Workflowen pushet ingenting og publiserte ikke analysen. Se kjøringen: $RUN_URL
-
-          Agenten kan bare fjerne avhengigheter, eller gi avhengigheter som finnes fra før en ny versjon fra registryet. Har PR-en etiketten dependenator, blir den ikke tatt igjen automatisk. Bruk \`/dependenator <instruks>\` for å prøve på nytt.
-          EOF
-  # Appen får bare en tekstrapport knyttet til vurderingen og siste kontrollerte commit.
-  app_review:
-    name: app_review
-    needs: [activation, validated, agent, detection, package_guard, head_guard, safe_outputs, lockfile_push]
-    if: >-
-      ${{ !cancelled() && github.event_name == 'workflow_dispatch' && github.run_attempt == '1' &&
-      vars.DEPENDENATOR_COMMENTS != '' && needs.validated.outputs.ci_start == 'automatic' &&
-      needs.activation.result == 'success' && needs.validated.result == 'success' &&
-      needs.agent.result == 'success' && needs.detection.result == 'success' &&
-      needs.package_guard.result == 'success' && needs.head_guard.result == 'success' &&
-      needs.safe_outputs.result == 'success' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    steps:
-      - name: Hent verktøyene som rensker kommentaren
-        uses: github/gh-aw-actions/setup@53d0749e19424a918acd82b4d140264ce48f2f14 # v1.2.2
         with:
-          destination: ${{ runner.temp }}/gh-aw/actions
-      - name: Hent vurderingen fra denne kjøringen
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: agent
-          path: ${{ runner.temp }}/dependenator-agent
-          digest-mismatch: error
-      - name: Kontroller og klargjør én vurdering
-        env:
-          NUMBER: ${{ github.event.inputs.pr-number }}
-          INITIAL: ${{ needs.validated.outputs.head_sha }}
-          PUSHED: ${{ needs.safe_outputs.outputs.push_commit_sha }}
-          FINAL: ${{ needs.lockfile_push.outputs.head_sha }}
-          LOCK_RESULT: ${{ needs.lockfile_push.result }}
-          TREE: ${{ needs.package_guard.outputs.tree }}
-          PUSH_REQUESTED: ${{ contains(needs.agent.outputs.output_types, 'push_to_pull_request_branch') }}
-          PUSH_FAILURES: ${{ needs.safe_outputs.outputs.code_push_failure_count }}
-          GH_AW_ALLOWED_GITHUB_REFS: ''
-          GH_AW_COMMANDS: '["dependenator"]'
-        run: |
-          node - <<'NODE'
-          const { writeFileSync } = require('node:fs')
-          const { join } = require('node:path')
-          const { RUNNER_TEMP, GITHUB_RUN_ID: analysis, NUMBER: number, INITIAL: initial,
-            PUSHED, FINAL, LOCK_RESULT, TREE, PUSH_REQUESTED, PUSH_FAILURES } = process.env
-          const tools = join(RUNNER_TEMP, 'gh-aw/actions')
-          const { readGuardedFile } = require(join(tools, 'symlink_guard.cjs'))
-          globalThis.core = { info() {}, warning() {}, debug() {} }
-          const { sanitizeContent } = require(join(tools, 'sanitize_content.cjs'))
-          function check(ok) {
-            if (!ok) throw Error('Ugyldig vurdering eller ufullstendig kontroll av commit.')
-          }
-          const sha = value => /^[a-f0-9]{40}$/.test(value)
-          check([number, analysis].every(n => /^[1-9]\d*$/.test(n) && Number.isSafeInteger(Number(n))))
-          check(sha(initial) && (!PUSH_FAILURES || PUSH_FAILURES === '0'))
-          check(PUSH_REQUESTED === 'true' ? sha(PUSHED) : PUSH_REQUESTED === 'false' && !PUSHED)
-          check(TREE ? sha(TREE) && sha(PUSHED) && sha(FINAL) && LOCK_RESULT === 'success'
-            : !FINAL && LOCK_RESULT === 'skipped')
-          const head = FINAL || PUSHED || initial
-          const raw = readGuardedFile(join(RUNNER_TEMP, 'dependenator-agent/agent_output.json'), 2 * 1024 * 1024)
-          let output
-          try { output = JSON.parse(raw.toString('utf8')) } catch { check(false) }
-          check(Array.isArray(output?.items))
-          const comments = output.items.filter(item => item?.type === 'add_comment')
-          check(comments.length === 1)
-          const [item] = comments
-          const targets = ['item_number', 'pr_number', 'pr', 'issue_number', 'itemNumber', 'prNumber', 'pr-number']
-          check(targets.every(key => !(key in item) || (typeof item[key] === 'string' || Number.isSafeInteger(item[key])) && String(item[key]) === number))
-          check(!['target', 'comment_id', 'commentId', 'comment-id', 'reply_to_id', 'data'].some(key => key in item))
-          check(!('repo' in item) || item.repo === process.env.GITHUB_REPOSITORY)
-          check(typeof item.body === 'string' && Buffer.byteLength(item.body) <= 40000 && !item.body.includes('<!--'))
-          const body = sanitizeContent(item.body, { maxBotMentions: 0, maxMentions: 0 }).trim()
-          check(body.length > 0 && Buffer.byteLength(body) <= 40000 && !body.includes('<!--'))
-          // Normalisering av ubetrodd tekst skal aldri skape en positiv vurdering.
-          const ready = '**Vurdering:** Klar for review etter grønn validering.'
-          const verdicts = text => text.split(/\r?\n/).filter(line => line.startsWith('**Vurdering:**'))
-          const before = verdicts(item.body)
-          if (verdicts(body).includes(ready)) check(before.length === 1 && before[0] === ready)
-          const report = JSON.stringify({ number, initial, head, analysis, body })
-          writeFileSync(join(RUNNER_TEMP, 'dependenator-review.json'), report, { flag: 'wx', mode: 0o600 })
-          NODE
-      - name: Lagre vurderingen for validering
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          path: ${{ runner.temp }}/dependenator-review.json
-          archive: false
-          retention-days: 30
-          if-no-files-found: error
-
+          script: |
+            if (process.env.CI_START === 'automatic') return
+            const {owner, repo} = context.repo
+            const {NUMBER, CI_START} = process.env
+            const run = String(context.runId)
+            const base = context.payload.repository.default_branch
+            if (context.eventName !== 'workflow_dispatch' || context.ref !== 'refs/heads/' + base ||
+                !/^[1-9]\d*$/.test(NUMBER) || !Number.isSafeInteger(Number(NUMBER))) throw Error('Ugyldig bestilling.')
+            const issue = {owner, repo, issue_number: Number(NUMBER)}
+            const fallback = '<!-- dependenator-uten-analyse ' + run + ' -->'
+            const link = '[Se kjøringen](' + process.env.GITHUB_SERVER_URL + '/' + owner + '/' + repo + '/actions/runs/' + run + ')'
+            const title = '## <img src="https://raw.githubusercontent.com/navikt/dependenator/c042f2cec988fc46d433a718a4cfe558b9c88921/docs/assets/dependenator.png" width="36" height="36" align="absmiddle" alt=""> Dependenator'
+            async function current() {
+              const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: issue.issue_number})
+              if (pr.state === 'open' && pr.user.login === 'dependabot[bot]' && pr.base.ref === base &&
+                  pr.base.repo.id === context.payload.repository.id && pr.head.repo?.id === pr.base.repo.id &&
+                  pr.head.ref.startsWith('dependabot/')) return pr
+            }
+            async function findComment() {
+              const all = await github.paginate(github.rest.issues.listComments, {...issue, per_page: 100})
+              const matches = all.filter(c => {
+                if (c.user?.id !== 41898282 || c.user.login !== 'github-actions[bot]') return false
+                const lines = c.body.split('\n')
+                const proofs = lines.filter(line => line.startsWith('<!-- gh-aw-execution: '))
+                if (!proofs.length) return lines[0] === fallback || (lines[0].startsWith('<!-- dependenator-ci ' + run + ' ') && lines[1] === fallback)
+                if (proofs.length !== 1 || !proofs[0].endsWith(' -->')) return false
+                let meta
+                try { meta = JSON.parse(proofs[0].slice('<!-- gh-aw-execution: '.length, -4)) } catch { return false }
+                return meta?.version === 1 && meta.repository === owner + '/' + repo &&
+                  meta.repo_id === String(context.payload.repository.id) && meta.run_id === run &&
+                  meta.run_attempt === '1' && meta.aw_workflow_id === 'dependenator' &&
+                  meta.publishing_job?.key === 'safe_outputs' && /^[1-9]\d*$/.test(String(meta.publishing_job.check_run_id))
+              })
+              if (matches.length > 1) throw Error('Flere kommentarer for samme kjøring. Kontroller PR-en manuelt.')
+              return matches[0]
+            }
+            const {PUSHED_SHA, FINAL, TREE, FOLLOW_UP_RESULT, LOCKFILE} = process.env
+            const HEAD_SHA = FINAL || PUSHED_SHA
+            if (![PUSHED_SHA, HEAD_SHA].every(v => /^[a-f0-9]{40}$/.test(v))) throw Error('Mangler gyldig head.')
+            const pr = await current()
+            if (pr?.head.sha !== HEAD_SHA) return core.notice('PR-en er lukket eller har fått en annen head.')
+            const comment = await findComment()
+            const prefix = '<!-- dependenator-ci ' + run + ' '
+            const confirmed = TREE ? FOLLOW_UP_RESULT === 'success' && Boolean(FINAL) : FOLLOW_UP_RESULT === 'skipped' && !FINAL
+            const marker = prefix + HEAD_SHA + (confirmed ? ' -->' : ' blocked -->')
+            const end = '<!-- /dependenator-ci -->'
+            const lines = comment?.body.split('\n') ?? []
+            const previous = lines[0]?.startsWith(prefix) && lines.includes(end)
+            const missing = !comment || lines[0] === fallback || (previous && lines[1] === fallback)
+            const analysis = (previous ? lines.slice(lines.indexOf(end) + 1) : lines).filter(l =>
+              l !== title && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
+            let message
+            if (!confirmed) {
+              message = '**Ikke start CI.** Lockfila er ikke bekreftet på `' + HEAD_SHA + '`. Kjør de feilede jobbene på nytt eller kontroller lockfila manuelt.'
+            } else {
+              const note = HEAD_SHA !== PUSHED_SHA ? ' Lockfila `' + LOCKFILE + '` er oppdatert i `' + HEAD_SHA + '`.' : ''
+              const start = CI_START === 'ready-for-review'
+                ? (pr.draft ? 'Les diffen og trykk **Ready for review**.' : 'Hvis CI mangler, konverter PR-en til draft og trykk **Ready for review**.') +
+                  ' Hvis PR-bygg deployer til dev, gjelder det også denne branchen.'
+                : 'Les diffen og push en tom commit med `git commit --allow-empty -m "Kjør CI"`. Unngå manuell **Build and deploy**. Den kan deploye til dev.'
+              message = '**Start CI manuelt.** ' + start + ' Et menneske må godkjenne PR-en.\n\nEndringer pushet i `' + PUSHED_SHA + '`.' + note
+            }
+            const body = marker + '\n' + (missing ? fallback + '\n' : '') + title + '\n\n' + message + '\n' + end + '\n\n' +
+              (missing ? 'Vurderingen mangler. Kontroller endringene manuelt. ' + link : analysis)
+            if ((await current())?.head.sha !== HEAD_SHA) return
+            if (!comment) await github.rest.issues.createComment({...issue, body})
+            else if (body !== comment.body) await github.rest.issues.updateComment({owner, repo, comment_id: comment.id, body})
   night_validation:
-    needs: [app_review, activation, validated, agent, detection, package_guard, package_guard_report, head_guard, safe_outputs, lockfile_push]
+    needs: [activation, validated, agent, detection, package_guard, head_guard, safe_outputs, lockfile_push]
     if: ${{ !cancelled() && needs.agent.result != 'skipped' && needs.validated.outputs.ci_start == 'automatic' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -1104,8 +1022,7 @@ jobs:
           FINAL: ${{ needs.lockfile_push.outputs.head_sha }}
           LOCK_RESULT: ${{ needs.lockfile_push.result }}
           TREE: ${{ needs.package_guard.outputs.tree }}
-          APP_IDENTITY: ${{ vars.DEPENDENATOR_COMMENTS }}
-          REVIEW_RESULT: ${{ needs.app_review.result }}
+          PACKAGE_RESULT: ${{ needs.package_guard.result }}
           GUARDS_OK: ${{ needs.agent.result == 'success' && needs.detection.result == 'success' && needs.package_guard.result == 'success' && needs.head_guard.result == 'success' && needs.safe_outputs.result == 'success' }}
           PUSH_REQUESTED: ${{ contains(needs.agent.outputs.output_types, 'push_to_pull_request_branch') }}
           PUSH_FAILURES: ${{ needs.safe_outputs.outputs.code_push_failure_count }}
@@ -1127,34 +1044,6 @@ jobs:
                 pr.head.repo?.id === pr.base.repo.id && pr.head.ref.startsWith('dependabot/') && pr.head.sha === head
             }
             if (!await current()) return core.notice('PR-en er lukket eller har endret head.')
-            const proof = GUARDS_OK === 'true' && (!PUSH_FAILURES || PUSH_FAILURES === '0') &&
-              (PUSH_REQUESTED !== 'true' || Boolean(PUSHED)) &&
-              (TREE ? Boolean(PUSHED && FINAL && LOCK_RESULT === 'success') : LOCK_RESULT === 'skipped')
-            const app = process.env.APP_IDENTITY
-            async function dispatch(commentId) {
-              if (!await current()) return
-              await github.rest.issues.addLabels({...issue, labels: ['dependenator']})
-              const workflow_id = 'dependency-validation.yaml'
-              if (Number(process.env.GITHUB_RUN_ATTEMPT) > 1) {
-                const title = 'Avhengighetskontroll #' + NUMBER + ' · ' + head + ' · ' + run
-                const {data: source} = await github.rest.actions.getWorkflowRun({owner, repo, run_id: context.runId})
-                const previous = await github.paginate(github.rest.actions.listWorkflowRuns, {
-                  owner, repo, workflow_id, event: 'workflow_dispatch', branch: base, created: '>=' + source.created_at, per_page: 100
-                })
-                if (previous.some(r => r.display_title === title)) return core.notice('Valideringen er allerede bestilt.')
-              }
-              if (!await current()) return
-              await github.rest.actions.createWorkflowDispatch({owner, repo, workflow_id, ref: base,
-                inputs: {'pr-number': NUMBER, 'head-sha': head, 'analysis-run': run, 'comment-id': commentId}})
-            }
-            if (app) {
-              if (!/^[1-9][0-9]*:[1-9][0-9]*:[a-z0-9][a-z0-9-]*$/.test(app) ||
-                  !proof || process.env.REVIEW_RESULT !== 'success') {
-                throw new Error('Mangler bekreftet vurdering for Dependenator. Kontroller appoppsett og analysejobben.')
-              }
-              // Appen er eneste avsender. Ingen midlertidig kommentar fra Actions.
-              return dispatch('app')
-            }
             const comments = await github.paginate(github.rest.issues.listComments, {...issue, per_page: 100})
             const own = comments.filter(c => c.user.id === 41898282 && c.user.login === 'github-actions[bot]')
             function fromRun(c) {
@@ -1167,12 +1056,35 @@ jobs:
                 meta.run_attempt === '1' && meta.aw_workflow_id === 'dependenator' &&
                 meta.publishing_job?.key === 'safe_outputs' && /^[1-9]\d*$/.test(String(meta.publishing_job.check_run_id))
             }
+            const title = '## <img src="https://raw.githubusercontent.com/navikt/dependenator/c042f2cec988fc46d433a718a4cfe558b9c88921/docs/assets/dependenator.png" width="36" height="36" align="absmiddle" alt=""> Dependenator'
             const analyses = own.filter(fromRun)
+            if (analyses.length > 1) throw Error('Flere vurderinger fra samme kjøring. Kontroller PR-en manuelt.')
+            const stopped = '<!-- dependenator-uten-analyse ' + run + ' '
+            const stopEnd = '<!-- /dependenator-uten-analyse -->'
+            const retry = Number(process.env.GITHUB_RUN_ATTEMPT) > 1
+            function assessmentBody(comment) {
+              const lines = comment.body.split('\n')
+              if (retry && lines[0].startsWith(stopped)) {
+                // Et nytt forsøk kan ha fullført lockfilen. Erstatt hele feilmeldingen.
+                if (!lines.includes(stopEnd)) throw Error('Ufullstendig feilmelding.')
+                lines.splice(0, lines.indexOf(stopEnd) + 1)
+              }
+              // Vis én konklusjon. Rapporten bekrefter fortsatt den opprinnelige vurderingslinjen.
+              const verdicts = ['**Vurdering:** Klar for review etter grønn validering.', '**Vurdering:** Trenger manuell oppfølging.']
+              return lines.filter(line => !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|uten-analyse))/.test(line.trimStart()))
+                .map((line, i, all) => verdicts.includes(line) && (all[i - 1] !== '<!--' || all[i + 1] !== '-->')
+                  ? '<!--\n' + line + '\n-->' : line).join('\n').trim()
+            }
+            const proof = GUARDS_OK === 'true' && (!PUSH_FAILURES || PUSH_FAILURES === '0') &&
+              (PUSH_REQUESTED !== 'true' || Boolean(PUSHED)) &&
+              (TREE ? Boolean(PUSHED && FINAL && LOCK_RESULT === 'success') : LOCK_RESULT === 'skipped')
             if (!proof || analyses.length !== 1) {
-              const marker = '<!-- dependenator-uten-analyse ' + run + ' -->'
-              const prior = own.find(c => c.body.split('\n').includes(marker))
-              const reason = proof ? 'Kjøringen publiserte ingen entydig analyse.' : 'En kontroll, push eller klargjøring av lockfila ble ikke bekreftet.'
-              const text = reason + ' PR-en må følges opp manuelt. Start en ny vurdering med `/dependenator`. [Se kjøringen](' +
+              const marker = stopped + head + ' -->'
+              const prior = own.find(c => c.body.startsWith(stopped))
+              const reason = process.env.PACKAGE_RESULT === 'failure'
+                ? 'Kontrollen av endringene eller lockfila feilet. Dependenator stoppet pushen.'
+                : proof ? 'Kjøringen publiserte ingen entydig analyse.' : 'En kontroll, push eller klargjøring av lockfila ble ikke bekreftet.'
+              const text = title + '\n\n⚠️ **Trenger manuell oppfølging** · ' + reason + ' Start en ny vurdering med `/dependenator`. [Se kjøringen](' +
                 process.env.GITHUB_SERVER_URL + '/' + owner + '/' + repo + '/actions/runs/' + run + ').'
               // Som finalize i de manuelle modusene: velgeren tar ikke samme
               // head igjen før noen ber om det med /dependenator.
@@ -1181,10 +1093,11 @@ jobs:
               if (analyses.length === 1) {
                 const comment = analyses[0]
                 // Agentens egne markører skal ikke se ut som en overlevering.
-                const cleaned = comment.body.split('\n').filter(l => !l.startsWith('<!-- dependency-validation') && !l.startsWith('<!-- /dependency-validation') && !l.startsWith('<!-- dependenator-head ')).join('\n').trimEnd()
-                if (!comment.body.includes(marker)) await github.rest.issues.updateComment({owner, repo, comment_id: comment.id, body: cleaned + '\n\n' + marker + '\n' + text + '\n\n' + analysedHead})
+                const cleaned = assessmentBody(comment)
+                const body = [marker, text, stopEnd, '', cleaned, '', analysedHead].join('\n')
+                if (body !== comment.body) await github.rest.issues.updateComment({owner, repo, comment_id: comment.id, body})
               } else if (!prior) {
-                await github.rest.issues.createComment({...issue, body: marker + '\n' + text + '\n\n' + analysedHead})
+                await github.rest.issues.createComment({...issue, body: [marker, text, stopEnd, '', analysedHead].join('\n')})
               }
               return
             }
@@ -1194,22 +1107,35 @@ jobs:
             const ready = assessments.length === 1 && assessments[0] === '**Vurdering:** Klar for review etter grønn validering.'
             const marker = '<!-- dependency-validation ' + run + ' ' + head + ' ' + (ready ? 'ready' : 'manual') + ' -->'
             const originalHead = '<!-- dependenator-head ' + INITIAL + ' -->'
-            const pending = 'Avventer validering av `' + head + '`. [Se bestillingen](' +
-              process.env.GITHUB_SERVER_URL + '/' + owner + '/' + repo + '/actions/runs/' + run + ').'
-            const failed = 'Valideringen kunne ikke bestilles. Kjør de feilede jobbene i [bestillingen](' +
-              process.env.GITHUB_SERVER_URL + '/' + owner + '/' + repo + '/actions/runs/' + run + ') på nytt.'
+            const request = process.env.GITHUB_SERVER_URL + '/' + owner + '/' + repo + '/actions/runs/' + run
+            const pending = title + '\n\n⏳ **Avventer validering** · `' + head.slice(0, 12) +
+              '` · [Se bestillingen](' + request + ')\n\nResultatene kommer her når kontrollene er ferdige.'
+            const failed = title + '\n\n⚠️ **Valideringen kunne ikke bestilles** · Kjør de feilede jobbene i [bestillingen](' + request + ') på nytt.'
             let body = comment.body
             if (process.env.GITHUB_RUN_ATTEMPT === '1' || !lines.includes(marker)) {
               // Bare denne jobben skriver bindingen mellom vurderingen og endelig head.
-              body = lines.filter(l => !l.startsWith('<!-- dependency-validation') && !l.startsWith('<!-- /dependency-validation') && !l.startsWith('<!-- dependenator-head ')).join('\n').trimEnd()
-              body += '\n\n' + marker + '\n<!-- dependency-validation-pending -->\n' + pending + '\n<!-- /dependency-validation-pending -->\n\n' + originalHead
+              body = '<!-- dependency-validation-pending -->\n' + pending + '\n<!-- /dependency-validation-pending -->\n\n' +
+                assessmentBody(comment) + '\n\n' + marker + '\n\n' + originalHead
             } else {
               body = body.replace(failed, pending)
             }
             if (!await current()) return
             if (body !== comment.body) await github.rest.issues.updateComment({owner, repo, comment_id: comment.id, body})
+            if (!await current()) return
+            await github.rest.issues.addLabels({...issue, labels: ['dependenator']})
+            const workflow_id = 'dependency-validation.yaml'
+            if (Number(process.env.GITHUB_RUN_ATTEMPT) > 1) {
+              const title = 'Avhengighetskontroll #' + NUMBER + ' · ' + head + ' · ' + run
+              const {data: source} = await github.rest.actions.getWorkflowRun({owner, repo, run_id: context.runId})
+              const previous = await github.paginate(github.rest.actions.listWorkflowRuns, {
+                owner, repo, workflow_id, event: 'workflow_dispatch', branch: base, created: '>=' + source.created_at, per_page: 100
+              })
+              if (previous.some(r => r.display_title === title)) return core.notice('Valideringen er allerede bestilt.')
+            }
+            if (!await current()) return
             try {
-              await dispatch(String(comment.id))
+              await github.rest.actions.createWorkflowDispatch({owner, repo, workflow_id, ref: base,
+                inputs: {'pr-number': NUMBER, 'head-sha': head, 'analysis-run': run, 'comment-id': String(comment.id)}})
             } catch (error) {
               if ([403, 404, 422].includes(error.status) && await current()) {
                 await github.rest.issues.updateComment({owner, repo, comment_id: comment.id, body: body.replace(pending, failed)})
@@ -1260,7 +1186,7 @@ jobs:
           echo "::notice::Dependabot flyttet PR #$NUMBER under vurderingen. PR-en er klar igjen, og den nye commiten vurderes i en senere kjøring."
   finalize:
     # Venter på jobbene som kommenterer eller pusher etter agenten.
-    needs: [activation, validated, agent, detection, package_guard, package_guard_report, head_guard, safe_outputs, lockfile_push, ci_instruction, night_validation]
+    needs: [activation, validated, agent, detection, package_guard, head_guard, safe_outputs, lockfile_push, ci_instruction, night_validation]
     detection-gate: status-only
     # Agenten kjører bare når pre-activation har validert pr-number. Er
     # kjøringen avbrutt, hopper jobben over. Med always() ville den startet
@@ -1272,7 +1198,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
-      issues: write
       pull-requests: write
     steps:
       # Etiketten settes sist, og bare når PR-en har fått en kommentar fra
@@ -1283,94 +1208,88 @@ jobs:
       - name: Bekreft kommentar og sett etiketten dependenator
         id: label
         if: ${{ !cancelled() }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
           NUMBER: ${{ github.event.inputs.pr-number }}
           VALIDATED_SHA: ${{ needs.validated.outputs.head_sha }}
           PUSHED_SHA: ${{ needs.safe_outputs.outputs.push_commit_sha }}
           FOLLOW_UP_RESULT: ${{ needs.lockfile_push.result }}
           CI_START: ${{ github.aw.import-inputs.ci-start }}
-          APP_IDENTITY: ${{ vars.DEPENDENATOR_COMMENTS }}
           NIGHT_RESULT: ${{ needs.night_validation.result }}
           AGENT_RESULT: ${{ needs.agent.result }}
           CI_RESULT: ${{ needs.ci_instruction.result }}
           GUARD_RESULT: ${{ needs.package_guard.result }}
-          RUN_ID: ${{ github.run_id }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -euo pipefail
-          if [ "$AGENT_RESULT" = skipped ] && [ "$CI_START" != automatic ]; then exit 0; fi
-          if [ "$CI_START" = automatic ]; then
-            # Ved sentral publisering er appen eneste avsender, også ved feil.
-            if [ -n "$APP_IDENTITY" ] && [ "$NIGHT_RESULT" != success ]; then
-              echo "::error::Mangler bekreftet overlevering. Kontroller vurderingen før en ny /dependenator."
-              exit 1
-            fi
-            case "$NIGHT_RESULT" in
-              success) echo "labelled=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
-              failure) echo "::error::Overlevering til validering feilet. Kjør de feilede jobbene på nytt."; exit 1 ;;
-            esac
-          fi
-          head_is_known() {
-            local head
-            # set -e gjelder ikke i et ||-uttrykk, så feil må gi exit her.
-            head=$(gh api "repos/$REPO/pulls/$NUMBER" --jq .head.sha) || exit 1
-            if [ -z "$PUSHED_SHA" ]; then
-              [ "$head" = "$VALIDATED_SHA" ] && return 0
-            elif [ "$FOLLOW_UP_RESULT" = success ] || [ "$FOLLOW_UP_RESULT" = skipped ]; then
-              # ci_instruction skrev denne markøren først etter et eksakt head-oppslag.
-              # En status-only-jobb kan lese kommentarer og jobbstatus, men ikke
-              # egendefinerte outputs fra jobber som kjører etter agenten.
-              [ "$CI_RESULT" = success ] || return 1
-              local marker count
-              marker="<!-- dependenator-ci $RUN_ID $head -->"
-              count=$(MARKER="$marker" gh api --paginate "repos/$REPO/issues/$NUMBER/comments?per_page=100" \
-                --jq '[.[] | select(.user.login == "github-actions[bot]" and ((.body | split("\n")[0]) == env.MARKER))] | length' \
-                | jq -s add) || exit 1
-              [ "$count" -eq 1 ] && return 0
-            fi
-            echo "Head $head er ikke bekreftet for denne kjøringen. Hopper over merking av PR #$NUMBER."
-            return 1
-          }
-          head_is_known || exit 0
-          export ANALYSIS="\"run_id\":\"$RUN_ID\""
-          export MARKER="<!-- dependenator-uten-analyse $RUN_ID -->"
-          # Velgeren leser denne markøren for å se hvilken commit som er analysert.
-          export HEAD_MARKER="<!-- dependenator-head $VALIDATED_SHA -->"
-          comments=$(gh api --paginate "repos/$REPO/issues/$NUMBER/comments?per_page=100" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and ((.body | contains("gh-aw-execution") and contains(env.ANALYSIS)) or (.body | contains(env.MARKER)))) | .id')
-          analysis_id=$(printf '%s\n' "$comments" | grep -E '^[0-9]+$' | tail -n 1 || true)
-          if [ -n "$analysis_id" ]; then
-            body=$(gh api "repos/$REPO/issues/comments/$analysis_id" --jq .body)
-            # Samme regel som velgeren: markøren må stå på siste linje.
-            last_line=$(printf '%s\n' "$body" | grep -v '^[[:space:]]*$' | tail -n 1 || true)
-            if [ "$last_line" != "$HEAD_MARKER" ]; then
-              gh api -X PATCH "repos/$REPO/issues/comments/$analysis_id" -f body="$body"$'\n\n'"$HEAD_MARKER" > /dev/null
-            fi
-          else
-            # Som regel har package_guard_report allerede forklart en stoppet push.
-            if [ "$GUARD_RESULT" = failure ]; then
-              summary="Dependenator stoppet pushen, fordi validering av endringene eller klargjøring av lockfila feilet. Workflowen pushet ingenting og publiserte ikke analysen. Se kjøringen: $RUN_URL"
-            else
-              summary="Dependenator kjørte, men publiserte ingen analyse. Se kjøringen: $RUN_URL"
-            fi
-            retry='Fjern etiketten dependenator for å prøve på nytt.'
-            if [ "$CI_START" = automatic ]; then retry='Start en ny vurdering av utkastet med `/dependenator`.'; fi
-            gh pr comment "$NUMBER" --repo "$REPO" --body-file - <<EOF
-          $MARKER
-          $summary
-
-          $retry
-
-          $HEAD_MARKER
-          EOF
-          fi
-          # Ny sjekk rett før merkingen. Et kort vindu mellom oppslaget og
-          # merkingen gjenstår.
-          head_is_known || exit 0
-          gh pr edit "$NUMBER" --repo "$REPO" --add-label dependenator
-          echo "labelled=true" >> "$GITHUB_OUTPUT"
+        with:
+          script: |
+            const {VALIDATED_SHA, PUSHED_SHA, FOLLOW_UP_RESULT, NIGHT_RESULT, AGENT_RESULT, CI_RESULT, GUARD_RESULT} = process.env
+            if (process.env.CI_START === 'automatic') {
+              if (NIGHT_RESULT === 'success') return core.setOutput('labelled', 'true')
+              if (NIGHT_RESULT === 'failure') throw Error('Overlevering til validering feilet. Kjør de feilede jobbene på nytt.')
+            } else if (AGENT_RESULT === 'skipped') return
+            const {owner, repo} = context.repo
+            const {NUMBER} = process.env
+            const run = String(context.runId)
+            const base = context.payload.repository.default_branch
+            if (context.eventName !== 'workflow_dispatch' || context.ref !== 'refs/heads/' + base ||
+                !/^[1-9]\d*$/.test(NUMBER) || !Number.isSafeInteger(Number(NUMBER))) throw Error('Ugyldig bestilling.')
+            const issue = {owner, repo, issue_number: Number(NUMBER)}
+            const fallback = '<!-- dependenator-uten-analyse ' + run + ' -->'
+            const link = '[Se kjøringen](' + process.env.GITHUB_SERVER_URL + '/' + owner + '/' + repo + '/actions/runs/' + run + ')'
+            const title = '## <img src="https://raw.githubusercontent.com/navikt/dependenator/c042f2cec988fc46d433a718a4cfe558b9c88921/docs/assets/dependenator.png" width="36" height="36" align="absmiddle" alt=""> Dependenator'
+            async function current() {
+              const {data: pr} = await github.rest.pulls.get({owner, repo, pull_number: issue.issue_number})
+              if (pr.state === 'open' && pr.user.login === 'dependabot[bot]' && pr.base.ref === base &&
+                  pr.base.repo.id === context.payload.repository.id && pr.head.repo?.id === pr.base.repo.id &&
+                  pr.head.ref.startsWith('dependabot/')) return pr
+            }
+            async function findComment() {
+              const all = await github.paginate(github.rest.issues.listComments, {...issue, per_page: 100})
+              const matches = all.filter(c => {
+                if (c.user?.id !== 41898282 || c.user.login !== 'github-actions[bot]') return false
+                const lines = c.body.split('\n')
+                const proofs = lines.filter(line => line.startsWith('<!-- gh-aw-execution: '))
+                if (!proofs.length) return lines[0] === fallback || (lines[0].startsWith('<!-- dependenator-ci ' + run + ' ') && lines[1] === fallback)
+                if (proofs.length !== 1 || !proofs[0].endsWith(' -->')) return false
+                let meta
+                try { meta = JSON.parse(proofs[0].slice('<!-- gh-aw-execution: '.length, -4)) } catch { return false }
+                return meta?.version === 1 && meta.repository === owner + '/' + repo &&
+                  meta.repo_id === String(context.payload.repository.id) && meta.run_id === run &&
+                  meta.run_attempt === '1' && meta.aw_workflow_id === 'dependenator' &&
+                  meta.publishing_job?.key === 'safe_outputs' && /^[1-9]\d*$/.test(String(meta.publishing_job.check_run_id))
+              })
+              if (matches.length > 1) throw Error('Flere kommentarer for samme kjøring. Kontroller PR-en manuelt.')
+              return matches[0]
+            }
+            if (!/^[a-f0-9]{40}$/.test(VALIDATED_SHA)) throw Error('Mangler gyldig head.')
+            const head = (await current())?.head.sha
+            if (!head || !/^[a-f0-9]{40}$/.test(head) || (!PUSHED_SHA && head !== VALIDATED_SHA)) return
+            const comment = await findComment()
+            const headMarker = '<!-- dependenator-head ' + VALIDATED_SHA + ' -->'
+            let body
+            if (PUSHED_SHA) {
+              // Bare ci_instruction har tilgang til endelig SHA etter en eventuell lockfilpush.
+              const marker = '<!-- dependenator-ci ' + run + ' ' + head + ' -->'
+              if (CI_RESULT !== 'success' || !['success','skipped'].includes(FOLLOW_UP_RESULT) ||
+                  !comment?.body.startsWith(marker + '\n') || !comment.body.includes('\n<!-- /dependenator-ci -->\n')) return
+              body = comment.body.trimEnd()
+            } else if (comment && !comment.body.startsWith(fallback + '\n')) {
+              const analysis = comment.body.split('\n').filter(l =>
+                l !== title && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
+              body = title + '\n\n' + analysis
+            } else {
+              const reason = GUARD_RESULT === 'failure'
+                ? 'Kontroll av endringene eller klargjøring av lockfila feilet. Ingen endringer ble pushet.'
+                : 'Kjøringen publiserte ingen vurdering.'
+              body = fallback + '\n' + title + '\n\n**Manuell oppfølging.** ' + reason + ' ' + link +
+                '\n\nStart en ny vurdering med `/dependenator`.'
+            }
+            if (!body.endsWith('\n' + headMarker)) body += '\n\n' + headMarker
+            if ((await current())?.head.sha !== head) return
+            if (!comment) await github.rest.issues.createComment({...issue, body})
+            else if (comment.body !== body) await github.rest.issues.updateComment({owner, repo, comment_id: comment.id, body})
+            if ((await current())?.head.sha !== head) return
+            await github.rest.issues.addLabels({...issue, labels: ['dependenator']})
+            core.setOutput('labelled', 'true')
       # Bare en automatisk bestilling fra velgeren fortsetter køen.
       # En kommentar sender alltid en instruks, også uten fritekst.
       - name: Start neste PR i køen
@@ -1572,7 +1491,13 @@ modell sandkassen ikke støtter.
 
 ## Kommentaren
 
-Kommentaren skal ha disse delene:
+Start med navnet på avhengigheten, gammel og ny versjon i fet skrift og én
+setning om den viktigste konsekvensen for dette repoet. Bruk korte avsnitt
+eller punkter. Slå sammen punkter som sier det samme. Workflowen setter inn
+tittel, logo og status. Ikke legg inn egne overskrifter på toppnivå, bilder,
+HTML, statusmerker eller omtaler med @.
+
+Dekk disse punktene:
 
 - **Hva som endret seg i avhengigheten:** de viktigste endringene mellom
   versjonene, med lenke til kildene du leste. Si hvilke kilder du ikke fikk

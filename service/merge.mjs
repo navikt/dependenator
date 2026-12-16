@@ -118,8 +118,8 @@ function client({ request, repository, result, now }) {
   }
 }
 
-export async function automerge({ request, repository, slug, getTime = () => new Date() }) {
-  check(repository.automerge === true && /^navikt\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(repository.name))
+export async function automerge({ request, repository, repositories, slug, getTime = () => new Date() }) {
+  check(repositories.includes(repository) && /^navikt\/[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(repository.name))
   const [owner, repo] = repository.name.split('/')
   const result = { candidates: 0, enqueued: 0 }
   const now = getTime()

@@ -8,7 +8,7 @@ import { compile, install } from '../bin/install.mjs'
 
 const ref = 'a'.repeat(40)
 const profiles = [
-  { profile: 'gradle' },
+  { profile: 'gradle', automerge: 'central' },
   { profile: 'gradle-unittest', java: '21', allowNais: true },
   { profile: 'pnpm', command: 'pnpm run lint && pnpm test' },
   { profile: 'pnpm', command: 'pnpm test && (cd apps/api && ./gradlew test)', gradleDirectory: 'apps/api', allowNais: true },
@@ -37,24 +37,17 @@ for (const profile of profiles) {
       'navikt/dependenator/actions/automerge/selector@' + ref, 'frozen-pnpm.cjs', 'GH_AW_MAX_DAILY_AI_CREDITS: "1000"',
       'ALLOW_NAIS: ' + (profile.allowNais ? 'enabled' : 'disabled')]) assert.ok(lock.includes(marker), marker)
     assert.equal(/^  schedule:/m.test(lock), profile.nightly !== false)
-    assert.doesNotMatch(lock, /checks: write|DEPENDENATOR_APP_PRIVATE_KEY/)
+    assert.doesNotMatch(lock, /checks: write|DEPENDENATOR_APP_PRIVATE_KEY|DEPENDENATOR_COMMENTS|dependenator-automerge\.nav\.no/)
     const dir = join(root, '.github/workflows')
     execFileSync('zizmor', ['--offline', dir], { stdio: 'inherit' })
     execFileSync('ruby', ['-ryaml', '-e', `
       jobs = YAML.safe_load(File.read(ARGV.fetch(0))).fetch('jobs')
-      staged = jobs.fetch('safe_outputs').fetch('steps').map { |s| s.dig('env', 'GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG') }.compact.first
-      abort 'handler' unless staged && staged.include?('push_to_pull_request_branch') && !staged.include?('create_report_incomplete_issue')
-      dynamic = staged.include?("vars.DEPENDENATOR_COMMENTS != ''")
-      abort 'staging' unless dynamic == (ARGV[1] != 'manual')
-      abort 'app_review needs detection' unless jobs.dig('app_review', 'if').include?('detection_success')
-      abort 'app_review permissions' unless jobs.dig('app_review', 'permissions') == { 'actions' => 'read' }
-      abort 'publisher identity' unless jobs.dig('night_validation', 'needs').include?('app_review')
       agent = jobs.fetch('agent').fetch('permissions')
       abort 'agent permissions' unless agent['checks'] == 'read' && agent.select { |_, level| level == 'write' }.keys == ['copilot-requests']
       abort 'publisher' unless jobs.dig('safe_outputs', 'name') == 'safe_outputs'
       abort 'unverified push' unless jobs.dig('safe_outputs', 'if').include?("needs.head_guard.result == 'success'")
       abort 'agent checkout' unless jobs.fetch('agent').fetch('steps').select { |s| s['uses'].to_s.start_with?('actions/checkout@') }.all? { |s| s.dig('with', 'persist-credentials') == false }
-    `, join(dir, 'dependenator.lock.yml'), profile.profile], { stdio: 'inherit' })
+    `, join(dir, 'dependenator.lock.yml')], { stdio: 'inherit' })
     console.log('OK', profile.profile, profile.gradleDirectory ?? '')
   } finally {
     rmSync(root, { recursive: true, force: true })

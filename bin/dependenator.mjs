@@ -16,7 +16,7 @@ const usage = `Dependenator – kjør fra rotmappen i repoet du vil sette opp
   --repo MAPPE            Velg en annen arbeidskopi
   --profile PROFIL        pnpm, gradle, gradle-unittest, next, next-demo, manual eller off
   --command KOMMANDO      Bygg og test for pnpm
-  --automerge MODUS       off, preview eller enabled
+  --automerge MODUS       off, preview, enabled (egen app) eller central (sentral app)
   --[no-]nightly          Aktiver behandling av køen på hverdager
   --[no-]allow-nais       Tillat rettelser i Nais-manifester
   --ref SHA               Bruk en eksplisitt versjon av navikt/dependenator
@@ -66,7 +66,8 @@ try {
       if (config.profile === 'manual') console.log('Manuell profil. Sjekk at PR-CI lytter på ready_for_review.')
       if (config.profile !== 'off') console.log('Opprett etiketten dependenator før første kjøring.')
       console.log('Unnta genererte workflow-filer fra Dependabot. Se README.md.')
-      if (config.automerge === 'enabled') console.log('Kontroller miljø, app og merge-kø før merge. Bruk sentral tilgang eller egen app. Se docs/automerge.md.')
+      if (config.automerge === 'enabled') console.log('Kontroller miljø, egen app og merge-kø før merge. Se docs/automerge.md.')
+      if (config.automerge === 'central') console.log('Kontroller sentral tilgang, miljø uten appnøkkel og merge-kø før merge. Se docs/automerge.md.')
     }
   }
 } catch (error) {

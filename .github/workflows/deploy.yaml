@@ -2,13 +2,6 @@ name: Deploy Dependenator til Nais
 
 on:
   workflow_dispatch:
-    inputs:
-      target:
-        description: Tjeneste i prod-gcp
-        type: choice
-        options: [comments, automerge, both]
-        required: true
-        default: comments
 
 permissions: {}
 
@@ -29,25 +22,16 @@ jobs:
       id-token: write # Nais-registeret og signering
     outputs:
       image: ${{ steps.build.outputs.image }}
-      capabilities: ${{ steps.verify.outputs.capabilities }}
     steps:
       - name: Bekreft at siste uforanderlige utgivelse peker på valgt main
-        id: verify
         env:
           GH_TOKEN: ${{ github.token }}
-          TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
           tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq 'select(.immutable == true) | .tag_name')
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)" == "$GITHUB_SHA" ]]
           [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
-          case "$TARGET" in
-            comments)  echo 'capabilities=["comments"]' ;;
-            automerge) echo 'capabilities=["automerge"]' ;;
-            both)      echo 'capabilities=["comments","automerge"]' ;;
-            *) exit 1 ;;
-          esac >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -60,14 +44,10 @@ jobs:
           salsa: 'true'
 
   deploy:
-    name: Deploy ${{ matrix.capability }}
+    name: Deploy automerge
     needs: build
     if: github.run_attempt == '1'
-    strategy:
-      fail-fast: false
-      matrix:
-        capability: ${{ fromJSON(needs.build.outputs.capabilities) }}
-    environment: deploy-${{ matrix.capability }}
+    environment: deploy-automerge
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -91,5 +71,4 @@ jobs:
           CLUSTER: prod-gcp
           TEAM: team-esyfo
           RESOURCE: service/nais/application.yaml
-          VARS: service/nais/${{ matrix.capability }}.yaml
           VAR: image=${{ needs.build.outputs.image }},sha=${{ github.sha }}

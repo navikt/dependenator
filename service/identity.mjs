@@ -101,24 +101,18 @@ export function createVerifier({ audience, fetchImpl = fetch, now = Date.now }) 
 
 // Den signerte identiteten må binde både kalleren og den delte workflowen.
 // sub kan ha ulike formater, også for repoer i samme organisasjon.
-export function authorize(claims, policy, capability) {
-  const merge = capability === 'automerge'
-  requireIdentity(merge || capability === 'comments')
+export function authorize(claims, policy) {
   const repo = policy.repositories.find(entry => entry.id === claims.repository_id)
-  requireIdentity(repo?.[capability] === true && claims.repository === repo.name &&
+  requireIdentity(repo && claims.repository === repo.name &&
     claims.repository_owner === 'navikt' && repo.name.startsWith('navikt/') &&
     claims.repository_owner_id === policy.ownerId)
-  const caller = merge ? 'dependenator-automerge.yaml' : 'dependency-validation.yaml'
-  const job = merge ? 'automerge-app.yaml' : 'publish.yaml'
   const ref = 'refs/heads/' + repo.branch
   requireIdentity(claims.runner_environment === 'github-hosted' && claims.ref_type === 'branch' &&
     claims.ref === ref && sha(claims.sha) && claims.workflow_sha === claims.sha &&
-    claims.workflow_ref === repo.name + '/.github/workflows/' + caller + '@' + ref)
+    claims.workflow_ref === repo.name + '/.github/workflows/dependenator-automerge.yaml@' + ref)
   requireIdentity(sha(claims.job_workflow_sha) && policy.releases.includes(claims.job_workflow_sha) &&
-    claims.job_workflow_ref === 'navikt/dependenator/.github/workflows/' + job + '@' + claims.job_workflow_sha)
-  requireIdentity(claims.event_name === 'workflow_dispatch' || (merge && claims.event_name === 'schedule'))
-  if (merge) {
-    requireIdentity(claims.environment === 'dependenator-automerge' && claims.run_attempt === '1')
-  }
+    claims.job_workflow_ref === 'navikt/dependenator/.github/workflows/automerge-app.yaml@' + claims.job_workflow_sha)
+  requireIdentity(claims.event_name === 'workflow_dispatch' || claims.event_name === 'schedule')
+  requireIdentity(claims.environment === 'dependenator-automerge' && claims.run_attempt === '1')
   return repo
 }

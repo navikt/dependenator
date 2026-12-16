@@ -1,0 +1,13 @@
+name: Dependenator automerge
+
+on:
+  workflow_dispatch:
+  # __SCHEDULE__
+
+permissions: {}
+
+jobs:
+  automerge:
+    permissions:
+      id-token: write # Identifiser jobben overfor den sentrale tjenesten
+    uses: navikt/dependenator/.github/workflows/automerge-app.yaml@<full commit SHA>

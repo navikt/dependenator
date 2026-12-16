@@ -7,11 +7,11 @@ function github(path) {
   return JSON.parse(execFileSync('gh', ['api', '--hostname', 'github.com', path], { encoding: 'utf8' }))
 }
 
-export function access([role, ...args], get = github) {
+export function access(args, get = github) {
   const names = args.filter(value => /^navikt\/[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(value))
   const tags = args.filter(value => /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(value))
-  if (!['comments', 'automerge'].includes(role) || !names.length || names.length + tags.length !== args.length) {
-    throw Error('Bruk node bin/tilgang.mjs comments|automerge navikt/repo [navikt/repo ...] [vX.Y.Z ...]')
+  if (!names.length || names.length + tags.length !== args.length) {
+    throw Error('Bruk node bin/tilgang.mjs navikt/repo [navikt/repo ...] [vX.Y.Z ...]')
   }
   const ownerId = '11848947'
   const repositories = names.sort().map(name => {
@@ -19,7 +19,7 @@ export function access([role, ...args], get = github) {
     if (String(data.owner.id) !== ownerId || data.full_name !== name || data.archived || data.fork) {
       throw Error('Ugyldig konsumentrepo.')
     }
-    return { id: String(data.id), name, branch: data.default_branch, comments: role === 'comments', automerge: role === 'automerge' }
+    return { id: String(data.id), name, branch: data.default_branch }
   })
   const releases = tags.map(tag => {
     const release = get('repos/navikt/dependenator/releases/tags/' + tag)

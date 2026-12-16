@@ -188,8 +188,13 @@ export function install({ root, mode, settings = {}, approve = false, compiler =
   if (config.profile !== 'off' && (hasWorkflow('dependabot-copilot-fix.lock') || readFile('workflows/dependabot-copilot-fix.md') !== null)) {
     collision('Ta vare på gammel byggeprofil og lokale tilpasninger. Fjern den gamle vurderingen og valideringen i samme PR. Se docs/migrering.md.')
   }
-  if ((mode === 'plan' || config.automerge === 'enabled') && existingAutomerge(root)) {
-    if (config.automerge === 'enabled') {
+  const live = config.automerge === 'enabled' || config.automerge === 'central'
+  // Older callers chose the app at runtime. Never infer the previous choice from the saved mode.
+  if (live && settings.automerge === undefined && previous['workflows/dependenator-automerge.yaml']?.includes('vars.DEPENDENATOR_AUTOMERGE')) {
+    collision('Det gamle oppsettet valgte app ved kjøring. Kjør sync med --automerge enabled for egen app, central for sentral app eller preview for lesemodus.')
+  }
+  if ((mode === 'plan' || live) && existingAutomerge(root)) {
+    if (live) {
       collision('Fant en eksisterende automerge-workflow. Behold preview til den er erstattet.')
     } else if (mode === 'plan') {
       descriptions.notice = 'Fant en eksisterende automerge-workflow. Ved direkte overgang må du stanse den og fjerne kalleren i samme PR. Se docs/migrering.md.'
@@ -239,7 +244,7 @@ function existingAutomerge(root) {
   return readdirSync(workflows).some(name => {
     if (!/\.ya?ml$/i.test(name) || name === 'dependenator-automerge.yaml') return false
     if (/^(?:dependabot-automerge(?:-caller)?|automerge-dependabot)\.ya?ml$/i.test(name)) return true
-    return /^\s*(?:-\s*)?uses:\s*['"]?navikt\/(?:automerge-dependabot@|(?:teamesyfo-github-actions-workflows|dependenator)\/\.github\/workflows\/(?:dependabot-)?automerge(?:-v\d+)?\.ya?ml@)/im
+    return /^\s*(?:-\s*)?uses:\s*['"]?navikt\/(?:automerge-dependabot@|(?:teamesyfo-github-actions-workflows|dependenator)\/\.github\/workflows\/(?:dependabot-)?automerge(?:-v\d+|-app)?\.ya?ml@)/im
       .test(read(workflows, name))
   })
 }

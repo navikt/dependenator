@@ -5,17 +5,15 @@ import { activeJob, withInstallation } from './github.mjs'
 
 const api = 'https://api.github.com'
 const root = '/repos/navikt/demo'
-const repository = { id: '12', name: 'navikt/demo', branch: 'main', comments: true, automerge: true }
+const repository = { id: '12', name: 'navikt/demo', branch: 'main' }
 const owner = { login: 'navikt', id: 24 }
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-const comments = { actions: 'read', pull_requests: 'read', issues: 'write' }
-const automerge = { actions: 'read', checks: 'read', statuses: 'read', contents: 'write', pull_requests: 'write' }
+const permissions = { actions: 'read', checks: 'read', statuses: 'read', contents: 'write', pull_requests: 'write' }
 const revoke = 'DELETE /installation/token'
 
-function installation(capability = 'comments') {
-  const permissions = capability === 'comments' ? comments : automerge
-  const slug = 'demo-' + capability
-  const config = { appId: '3', slug, botId: '4', capability, policy: { ownerId: '24' }, key: privateKey }
+function installation() {
+  const slug = 'demo-automerge'
+  const config = { appId: '3', slug, botId: '4', policy: { ownerId: '24' }, key: privateKey }
   const app = { id: 3, slug, owner, permissions: { ...permissions, metadata: 'read' } }
   const install = { id: 5, app_id: 3, account: owner, target_type: 'Organization', suspended_at: null,
     repository_selection: 'selected', permissions }
@@ -54,23 +52,24 @@ function installation(capability = 'comments') {
   return { run, app, install, grant, repo, bot, calls, responses }
 }
 
-test('ber bare om ett repo og rettighetene til den valgte appen', async () => {
-  for (const role of ['comments', 'automerge']) {
-    const { run, calls, responses, grant } = installation(role)
-    if (role === 'automerge') delete grant.repository_selection
+test('ber bare om ett repo og de faste rettighetene for automerge', async () => {
+  for (const explicitSelection of [true, false]) {
+    const { run, calls, responses, grant } = installation()
+    if (!explicitSelection) delete grant.repository_selection
     assert.equal(await run(), 'ok')
     assert.deepEqual(calls, [...responses.keys()])
   }
 })
 
 test('avviser feil app, feil organisasjon og for vid installasjon før utstedelse', async () => {
-  const wrongRole = installation('automerge')
-  wrongRole.app.permissions = comments
-  await assert.rejects(wrongRole.run(), /GitHub bekreftet ikke/)
-  assert.deepEqual(wrongRole.calls, ['GET /app'])
+  const missing = installation()
+  delete missing.app.permissions.checks
+  await assert.rejects(missing.run(), /GitHub bekreftet ikke/)
+  assert.deepEqual(missing.calls, ['GET /app'])
   for (const change of [
-    f => { f.app.slug = 'demo-automerge' }, f => { f.app.owner = { id: 13 } },
-    f => { f.app.permissions = automerge }, f => { f.install.permissions = { ...comments, contents: 'write' } },
+    f => { f.app.slug = 'other' }, f => { f.app.owner = { id: 13 } },
+    f => { f.app.permissions = { ...permissions, issues: 'write' } },
+    f => { f.install.permissions = { ...permissions, contents: 'read' } },
     f => { f.install.app_id = 10 }, f => { f.install.repository_selection = 'all' },
     f => { f.install.suspended_at = '2026-01-01' }, f => { f.install.account = { login: 'other', id: 24 } },
   ]) {
@@ -85,8 +84,8 @@ test('sperrer feil omfang, repo og bot og trekker tokenet tilbake', async () => 
   for (const change of [
     f => { f.grant.repositories = [] }, f => { f.grant.repositories.push({ id: 99 }) },
     f => { f.grant.repositories = [{ id: 22, full_name: repository.name }] },
-    f => { f.grant.repository_selection = 'all' }, f => { f.grant.permissions = { ...comments, metadata: 'write' } },
-    f => { f.grant.permissions = { ...comments, pull_requests: 'write' } }, f => { f.grant.permissions = {} },
+    f => { f.grant.repository_selection = 'all' }, f => { f.grant.permissions = { ...permissions, metadata: 'write' } },
+    f => { f.grant.permissions = { ...permissions, issues: 'write' } }, f => { f.grant.permissions = {} },
     f => { f.repo.archived = true }, f => { f.repo.default_branch = 'old' },
     f => { f.bot.id = 5 }, f => { f.bot.type = 'User' }, f => { f.bot.login = 'other[bot]' },
   ]) {
@@ -110,13 +109,12 @@ test('trekker tilbake også ved avbrutt operasjon og skjuler svartekst ved API-f
   await assert.rejects(failed.run(), { status: 500 })
 })
 
-function job(capability = 'comments') {
-  const merge = capability === 'automerge'
+function job(event = 'schedule') {
   const path = root + '/actions/runs/45'
   const claims = { sha: 'a'.repeat(40), run_id: '45', run_attempt: '1', check_run_id: '22',
-    event_name: merge ? 'schedule' : 'workflow_dispatch' }
+    event_name: event }
   const run = { id: 45, run_attempt: 1, head_sha: claims.sha, head_branch: 'main', status: 'in_progress',
-    path: '.github/workflows/' + (merge ? 'dependenator-automerge.yaml' : 'dependency-validation.yaml'),
+    path: '.github/workflows/dependenator-automerge.yaml',
     event: claims.event_name, head_repository: { id: 12 } }
   const current = { id: 22, run_id: 45, run_attempt: 1, head_sha: claims.sha, status: 'in_progress',
     check_run_url: api + root + '/check-runs/22' }
@@ -126,15 +124,14 @@ function job(capability = 'comments') {
     assert.equal(method, 'GET')
     if (url === path) return run
     if (url === path + '/jobs?filter=latest&per_page=100') return jobs
-    if (merge && url === root + '/branches/main') return branch
+    if (url === root + '/branches/main') return branch
     assert.fail(url)
   }
-  return { run, jobs, current, branch, check: () => activeJob(request, repository, claims, capability) }
+  return { run, jobs, current, branch, check: () => activeJob(request, repository, claims) }
 }
 
 test('binder en aktiv jobb til signert kjøring, forsøk og commit', async () => {
-  const f = job()
-  assert.deepEqual(await f.check(), { run: f.run, jobs: f.jobs.jobs })
+  await job('workflow_dispatch').check()
   for (const change of [
     f => { f.run.path = 'other' }, f => { f.run.status = 'completed' }, f => { f.run.head_repository.id++ },
     f => { f.run.run_attempt++ }, f => { f.run.event = 'push' }, f => { f.run.head_branch = 'dev' },
@@ -149,11 +146,11 @@ test('binder en aktiv jobb til signert kjøring, forsøk og commit', async () =>
 })
 
 test('automerge krever beskyttet standardgren med uendret commit', async () => {
-  await job('automerge').check()
-  const unprotected = job('automerge')
+  await job().check()
+  const unprotected = job()
   unprotected.branch.protected = false
   await assert.rejects(unprotected.check())
-  const newer = job('automerge')
+  const newer = job()
   newer.branch.commit.sha = 'd'.repeat(40)
   await assert.rejects(newer.check())
 })

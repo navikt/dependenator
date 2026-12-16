@@ -1,18 +1,7 @@
-name: Dependenator
-description: Identifiser en betrodd jobb overfor den sentrale GitHub-appen.
-inputs:
-  capability:
-    description: comments eller automerge
-    required: true
-outputs:
-  published:
-    description: Vurderingen er publisert på riktig commit.
-    value: ${{ steps.request.outputs.published }}
+name: Dependenator · sentral automerge
+description: Identifiser en betrodd jobb overfor Dependenators automerge-tjeneste.
 runs:
   using: composite
   steps:
-    - id: request
-      shell: bash
-      env:
-        CAPABILITY: ${{ inputs.capability }}
+    - shell: bash
       run: node "$GITHUB_ACTION_PATH/request.mjs"
