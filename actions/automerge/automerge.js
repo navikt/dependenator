@@ -344,6 +344,8 @@ async function checkMergeGates({ api, core, approver, expectedHeadSha, windowOpe
   }
   const required = summarizeRequiredChecks({ headSha, commit: state.commits.nodes[0]?.commit })
   if (required.state !== 'success') return blocked(required.reason)
+  const ownerReview = codeOwnerBlocker(state)
+  if (ownerReview) return blocked(ownerReview)
   if (!(await confirmedPush(api, pull.head, DEPENDABOT_LOGIN))) {
     return blocked('the latest branch activity does not confirm that Dependabot set the PR head')
   }
@@ -453,6 +455,30 @@ async function readChecks({ api, headSha }) {
   return { checkRuns, combinedStatus, workflowRuns }
 }
 
+// A CODEOWNERS file can request optional reviews. Wait for the request only
+// when an active ruleset requires it. GitHub still enforces all reviews.
+function codeOwnerBlocker(state) {
+  if (state.reviewDecision === 'CHANGES_REQUESTED') return 'a reviewer has requested changes'
+  if (state.reviewDecision === 'APPROVED') return null
+  const rules = state.baseRef?.rules
+  const reviews = state.reviewRequests
+  const incomplete = 'GitHub did not confirm all code owner requirements'
+  if (rules?.pageInfo?.hasNextPage !== false || !Array.isArray(rules.nodes)) return incomplete
+  for (const rule of rules.nodes) {
+    if (!rule?.type) return incomplete
+    if (rule.type !== 'PULL_REQUEST') continue
+    const enforcement = rule.repositoryRuleset?.enforcement
+    const required = rule.parameters?.requireCodeOwnerReview
+    if (enforcement === 'DISABLED' || enforcement === 'EVALUATE') continue
+    if (enforcement !== 'ACTIVE' || typeof required !== 'boolean') return incomplete
+    if (!required) continue
+    if (reviews?.pageInfo?.hasNextPage !== false || !Array.isArray(reviews.nodes) ||
+        reviews.nodes.some(r => typeof r?.asCodeOwner !== 'boolean')) return incomplete
+    if (reviews.nodes.some(r => r.asCodeOwner)) return 'waiting for required code owner review'
+  }
+  return null
+}
+
 async function readQueueAndRequiredChecks({ api }) {
   const { github, owner, repo, pull_number } = api
   const { repository } = await github.graphql(QUEUE_AND_REQUIRED_CHECKS_QUERY, { owner, repo, number: pull_number })
@@ -477,6 +503,21 @@ const QUEUE_AND_REQUIRED_CHECKS_QUERY = `
       pullRequest(number: $number) {
         isInMergeQueue
         isMergeQueueEnabled
+        reviewDecision
+        reviewRequests(first: 100) {
+          pageInfo { hasNextPage }
+          nodes { asCodeOwner }
+        }
+        baseRef {
+          rules(first: 100) {
+            pageInfo { hasNextPage }
+            nodes {
+              type
+              repositoryRuleset { enforcement }
+              parameters { ... on PullRequestParameters { requireCodeOwnerReview } }
+            }
+          }
+        }
         ${MERGE_QUEUE_HISTORY}
         commits(last: 1) {
           nodes {

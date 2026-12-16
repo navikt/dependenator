@@ -397,6 +397,8 @@ function fakeGitHub({
         nodes: p.queueEvents.slice(-100),
       }
       if (query.includes('statusCheckRollup')) {
+        assert.match(query, /on PullRequestParameters \{ requireCodeOwnerReview \}/)
+        assert.match(query, /nodes \{ asCodeOwner \}/)
         const contexts = { pageInfo: { hasNextPage: false }, nodes: p.rollupContexts }
         const commit = { oid: p.head.sha, statusCheckRollup: { contexts } }
         return {
@@ -404,6 +406,9 @@ function fakeGitHub({
             pullRequest: {
               isInMergeQueue: p.isInMergeQueue,
               isMergeQueueEnabled: p.isMergeQueueEnabled,
+              reviewDecision: p.reviewDecision,
+              reviewRequests: { nodes: p.ownerRequests ?? [], pageInfo: { hasNextPage: !!p.moreRequests } },
+              baseRef: { rules: { nodes: p.rules ?? [], pageInfo: { hasNextPage: !!p.moreRules } } },
               timelineItems,
               commits: { nodes: [{ commit }] },
             },
@@ -552,7 +557,42 @@ async function find(pulls, { now = TUESDAY, context = scheduled, ...options } = 
   return { writes: fake.writes, core, candidates: JSON.parse(core.outputs.candidates) }
 }
 
+const ownerRule = { type: 'PULL_REQUEST', repositoryRuleset: { enforcement: 'ACTIVE' },
+  parameters: { requireCodeOwnerReview: true } }
+const awaitingOwner = { reviewDecision: 'REVIEW_REQUIRED', rules: [ownerRule], ownerRequests: [{ asCodeOwner: true }] }
+
 describe('findMergeCandidates', () => {
+  it('waits for a required code owner in preview and before giving the App a candidate', async () => {
+    const pull = dependabotPr(awaitingOwner)
+    const fake = fakeGitHub({ pulls: [pull] })
+    const core = fakeCore()
+    assert.deepEqual(await findMergeCandidates({ github: fake.actions, context: scheduled, core, preview: true }), [])
+    assert.deepEqual((await find([pull])).candidates, [])
+    assert.deepEqual(fake.writes.approvals, [])
+    assert.deepEqual(fake.writes.enqueues, [])
+  })
+
+  it('does not turn an optional request, an inactive rule or a completed review into a requirement', async () => {
+    for (const override of [
+      { rules: [{ ...ownerRule, parameters: { requireCodeOwnerReview: false } }] },
+      { rules: [{ ...ownerRule, repositoryRuleset: { enforcement: 'EVALUATE' } }] },
+      { rules: [{ ...ownerRule, parameters: null, repositoryRuleset: { enforcement: 'DISABLED' } }] },
+      { ownerRequests: [{ asCodeOwner: false }] }, { reviewDecision: 'APPROVED' },
+    ]) {
+      assert.equal((await find([dependabotPr({ ...awaitingOwner, ...override })])).candidates.length, 1)
+    }
+  })
+
+  it('does not approve with missing or truncated code owner requirements', async () => {
+    for (const override of [{ moreRules: true }, { moreRequests: true }, { ownerRequests: [{}] },
+      { reviewDecision: 'CHANGES_REQUESTED' },
+      { rules: [{ ...ownerRule, repositoryRuleset: { enforcement: 'UNKNOWN' } }] },
+      { rules: [{ ...ownerRule, parameters: null }] }]) {
+      const { candidates } = await find([dependabotPr({ ...awaitingOwner, ownerRequests: [], ...override })])
+      assert.deepEqual(candidates, [])
+    }
+  })
+
   it('gives GitHub one shared pause in preview and rechecks only undecided PRs', async () => {
     const pending = { mergeable: null }
     const pulls = [
@@ -807,6 +847,13 @@ describe('approveAndMerge', () => {
     await approveAndMerge({ expectedSlug: 'sample-team-merge', github: fake.actions, appGithub: fake.app, appSlug, context, core, candidates, getTime })
     return { writes: fake.writes, core }
   }
+
+  it('rechecks a code owner requirement added after selection before approving', async () => {
+    const { writes, core } = await run([dependabotPr(awaitingOwner)], candidate)
+    assert.deepEqual(writes.approvals, [])
+    assert.deepEqual(writes.enqueues, [])
+    assert.match(core.warnings.join('\n'), /waiting for required code owner review/)
+  })
 
   it('approves the head commit as the App and adds it to the merge queue', async () => {
     const { writes, core } = await run([dependabotPr()], candidate)
