@@ -86,7 +86,10 @@ class Notes(HTMLParser):
 
 
 def report(old, new):
-    source = f"Flyway {old} → {new}\nhttps://{HOST}{PATH}\n"
+    # Cite the upstream release. Its link to Redgate works without changing
+    # the publication filter or the network available to the agent.
+    source = (f"Flyway {old} → {new}\n"
+              f"Redgate via Flyways utgivelse https://github.com/flyway/flyway/releases/tag/flyway-{new}\n")
     notes = Notes()
     try:
         notes.feed(fetch())

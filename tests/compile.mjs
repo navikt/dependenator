@@ -49,7 +49,11 @@ for (const profile of profiles) {
       abort 'publisher' unless jobs.dig('safe_outputs', 'name') == 'safe_outputs'
       host = 'documentation.red-gate.com'
       domains = jobs.fetch('safe_outputs').fetch('steps').map { |s| s.dig('env', 'GH_AW_ALLOWED_DOMAINS') }.compact
-      abort 'missing Flyway documentation link' unless domains.any? { |d| d.split(',').include?(host) }
+      abort 'missing link filter' if domains.empty?
+      domains.each do |value|
+        allowed = value.split(',')
+        abort 'unexpected link domain' unless allowed.include?('github.com') && (allowed & [host, 'localhost']).empty?
+      end
       setup = jobs.fetch('agent').fetch('steps').map { |s| s['run'] }.compact.grep(/allowDomains/)
       abort 'unexpected network access to Flyway docs' unless setup.any? && setup.none? { |s| s.include?(host) }
       abort 'unverified push' unless jobs.dig('safe_outputs', 'if').include?("needs.head_guard.result == 'success'")

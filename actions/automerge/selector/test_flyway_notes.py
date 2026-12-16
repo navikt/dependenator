@@ -48,7 +48,8 @@ class FlywayTests(unittest.TestCase):
         response.read.assert_called_once_with(2 * 1024 * 1024 + 1)
         write.assert_called_once_with("out", "x", encoding="utf-8")
         result = write().write.call_args.args[0]
-        self.assertIn("https://documentation.red-gate.com/", result)
+        self.assertIn("https://github.com/flyway/flyway/releases/tag/flyway-13.14.0\n", result)
+        self.assertNotIn("documentation.red-gate.com", result)
         self.assertIn("Changes\n- Issue & fix\nFlyway 13.13.1\nIntermediate", result)
         self.assertNotRegex(result, "Earlier|Later|example.org|hidden|manuelt")
 
