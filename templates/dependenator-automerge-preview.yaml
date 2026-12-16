@@ -24,4 +24,4 @@ jobs:
     steps:
       - uses: navikt/dependenator/actions/automerge@<full commit SHA>
         with:
-          preview: 'true'
+          preview: "true"

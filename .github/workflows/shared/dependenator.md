@@ -37,12 +37,18 @@ plugins:
 
 # Agenten jobber på den committen pre-activation validerte.
 pre-agent-steps:
-  - name: Kontroller validert PR-commit
+  - name: Kontroller standardbranch og validert PR-commit
+    id: checkout_guard
     env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       HEAD_REF: ${{ needs.pre_activation.outputs.head_ref }}
       HEAD_SHA: ${{ needs.pre_activation.outputs.head_sha }}
     run: |
       set -euo pipefail
+      if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" || "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]]; then
+        echo "::error::Forventet standardbranchens commit før klargjøring."
+        exit 1
+      fi
       actual=$(git rev-parse "refs/remotes/origin/$HEAD_REF")
       if [ "$actual" != "$HEAD_SHA" ]; then
         echo "::error::origin/$HEAD_REF er $actual, ikke $HEAD_SHA."

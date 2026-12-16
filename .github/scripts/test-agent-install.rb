@@ -9,6 +9,7 @@ require "yaml"
 class AgentInstallTest < Minitest::Test
   shared = File.expand_path("../workflows/shared/dependenator.md", __dir__)
   steps = YAML.safe_load(File.read(shared).split(/^---\s*$/, 3).fetch(1)).fetch("pre-agent-steps")
+  GUARD = steps.first
   DOWNLOAD = steps.find { |step| step["id"] == "install_tools" }
   NODE_VERSION_STEP = steps.find { |step| step["id"] == "node_version" }
   PNPM_SETUP = steps.find { |step| step.fetch("uses", "").start_with?("pnpm/action-setup@") }
@@ -68,6 +69,16 @@ class AgentInstallTest < Minitest::Test
 
   def git(*args)
     command("git", *args)
+  end
+
+  def test_checks_the_default_checkout_before_setup
+    assert_equal "checkout_guard", GUARD.fetch("id")
+    git("update-ref", "refs/remotes/origin/#{@env.fetch('HEAD_REF')}", @env.fetch("HEAD_SHA"))
+    step_output(GUARD)
+    git("switch", "-q", @env.fetch("HEAD_REF"))
+    output, status = Open3.capture2e(@env, "bash", "-c", GUARD.fetch("run"), chdir: @repo)
+    refute status.success?
+    assert_includes output, "standardbranchens commit"
   end
 
   def test_uses_the_pinned_reader_without_tokens_or_repository_code
