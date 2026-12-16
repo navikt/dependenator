@@ -204,7 +204,11 @@ test('samme kommentar går fra venting via feil til grønt uten å miste vurderi
   assert.match(passed, /✅ \*\*Klar for review\*\*/)
   assert.equal(passed.match(/<details>/g).length, 1)
   assert.doesNotMatch(passed, /⚠️ feilet/)
-  assert.equal(passed.replace(/<!--[\s\S]*?-->/g, '').match(/Klar for review/g).length, 1)
+  const conclusions = passed.split('\n').filter(line => line.includes('Klar for review'))
+  assert.equal(conclusions.length, 2)
+  assert.match(conclusions[0], /^✅ \*\*Klar for review\*\*/)
+  assert.equal(conclusions[1], ready)
+  assert.ok(passed.includes('<!--\n' + ready + '\n-->'))
   for (const body of [failed, passed]) {
     assert.deepEqual(verify(body), assess)
     assert.equal(body.split(title).length, 2)
