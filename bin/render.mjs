@@ -92,9 +92,11 @@ export function render(config) {
   if (c.automerge !== 'off') {
     const live = c.automerge === 'enabled'
     emit('dependenator-automerge.yaml', text('dependenator-automerge.yaml')
+      .replace('    # __LOCAL__\n', live ? "    if: vars.DEPENDENATOR_AUTOMERGE == ''\n" : '')
       .replace('  # __SCHEDULE__\n', live ? '  schedule:\n    - cron: "17,47 7-15 * * 1-5"\n      timezone: Europe/Oslo\n' : '')
       .replace('__PREVIEW__', String(!live)).replace('__ACCESS__', live ? 'write' : 'read')
-      .replace('    # __SECRET__\n', live ? '    secrets:\n      DEPENDENATOR_APP_PRIVATE_KEY: ${{ secrets.DEPENDENATOR_APP_PRIVATE_KEY }}\n' : ''))
+      .replace('    # __SECRET__\n', live ? '    secrets:\n      DEPENDENATOR_APP_PRIVATE_KEY: ${{ secrets.DEPENDENATOR_APP_PRIVATE_KEY }}\n' : '') +
+      (live ? text('automerge-app-job.yaml') : ''))
   }
   if (c.profile === 'off') return files
 
@@ -104,6 +106,7 @@ export function render(config) {
   const network = [...new Set([...(packages ? ['node'] : []), ...(java ? ['java'] : []), ...c.network])]
   emit('dependenator.md', text('dependenator.md')
     .replace('  # __SCHEDULE__\n', c.nightly ? '  schedule:\n    - cron: "23 3,5 * * 1-5"\n      timezone: Europe/Oslo\n' : '')
+    .replace('__STAGED__', c.profile === 'manual' ? 'false' : "${{ vars.DEPENDENATOR_COMMENTS != '' }}")
     .replace('__QUEUE__', String(c.nightly))
     .replace('  # __PACKAGES__\n', packages ? '  packages: read\n' : '')
     .replace('# __RUNTIMES__\n', runtimes ? 'runtimes:\n' + runtimes : '')

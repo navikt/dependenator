@@ -1,0 +1,95 @@
+name: Deploy Dependenator til Nais
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Tjeneste i prod-gcp
+        type: choice
+        options: [comments, automerge, both]
+        required: true
+        default: comments
+
+permissions: {}
+
+concurrency:
+  group: deploy-dependenator
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Bygg og signer utgitt versjon
+    if: >-
+      github.repository == 'navikt/dependenator' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # Nais-registeret og signering
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+      capabilities: ${{ steps.verify.outputs.capabilities }}
+    steps:
+      - name: Bekreft at siste uforanderlige utgivelse peker på valgt main
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          set -euo pipefail
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq 'select(.immutable == true) | .tag_name')
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/commits/refs%2Ftags%2F$tag" --jq .sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+          case "$TARGET" in
+            comments)  echo 'capabilities=["comments"]' ;;
+            automerge) echo 'capabilities=["automerge"]' ;;
+            both)      echo 'capabilities=["comments","automerge"]' ;;
+            *) exit 1 ;;
+          esac >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: nais/docker-build-push@2cbd64fdee88210aa12d6e871b4672f036a55ee7 # v1.0.2
+        id: build
+        with:
+          team: team-esyfo
+          dockerfile: service/Dockerfile
+          no_cache: 'true'
+          salsa: 'true'
+
+  deploy:
+    name: Deploy ${{ matrix.capability }}
+    needs: build
+    if: github.run_attempt == '1'
+    strategy:
+      fail-fast: false
+      matrix:
+        capability: ${{ fromJSON(needs.build.outputs.capabilities) }}
+    environment: deploy-${{ matrix.capability }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write # Nais-deploy med OIDC
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: service/nais
+      - name: Kontroller image og main etter miljøgodkjenning
+        env:
+          IMAGE: ${{ needs.build.outputs.image }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$IMAGE" =~ ^europe-north1-docker\.pkg\.dev/[a-z0-9-]+/team-esyfo/dependenator:[a-zA-Z0-9._-]+@sha256:[0-9a-f]{64}$ ]]
+          [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" == "$GITHUB_SHA" ]]
+      - uses: nais/deploy/actions/deploy@427e29c94d911626a023a76f402f6dcae1f840b7 # v3
+        env:
+          CLUSTER: prod-gcp
+          TEAM: team-esyfo
+          RESOURCE: service/nais/application.yaml
+          VARS: service/nais/${{ matrix.capability }}.yaml
+          VAR: image=${{ needs.build.outputs.image }},sha=${{ github.sha }}

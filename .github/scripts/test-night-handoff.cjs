@@ -174,3 +174,24 @@ test('bare en automatisk bestilling uten instruks kan starte neste PR', () => {
   assert.ok(condition.includes("steps.label.outputs.labelled == 'true'"))
   assert.ok(condition.includes("github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.actor_id == '41898282' && !github.event.inputs.instruction"))
 })
+
+test('App-modus bestiller validering uten å kommentere fra Actions', async () => {
+  const f = setup()
+  f.comments.length = 0
+  Object.assign(f.env, { APP_IDENTITY: '88:77:dep-test', REVIEW_RESULT: 'success' })
+  await f.run()
+  assert.deepEqual(f.writes, ['label', 'dispatch'])
+  assert.equal(f.dispatches[0].inputs['comment-id'], 'app')
+  assert.equal(f.dispatches[0].inputs['head-sha'], initial)
+  assert.equal(f.comments.length, 0)
+})
+
+test('Ufullstendig appvurdering skal ikke publisere en reservekommentar eller godkjenne', async () => {
+  for (const input of [{ APP_IDENTITY: 'true' }, { GUARDS_OK: 'false' }, { REVIEW_RESULT: 'skipped' },
+    { PUSH_REQUESTED: 'true' }, { PUSH_FAILURES: '1' }]) {
+    const f = setup()
+    Object.assign(f.env, { APP_IDENTITY: '88:77:dep-test', REVIEW_RESULT: 'success' }, input)
+    await assert.rejects(f.run(), /Mangler bekreftet vurdering/)
+    assert.deepEqual(f.writes, [])
+  }
+})
