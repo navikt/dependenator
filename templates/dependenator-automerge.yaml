@@ -8,6 +8,7 @@ permissions: {}
 
 jobs:
   automerge:
+    # __LOCAL__
     permissions:
       actions: read
       checks: read

@@ -995,7 +995,7 @@ describe('selectDependenatorCandidate', () => {
     ...extra,
   })
 
-  async function select(pulls, { requested = '1', instruction = '', context = scheduled, now, allowQueue = true, ...options } = {}) {
+  async function select(pulls, { requested = '1', instruction = '', context = scheduled, now, allowQueue = true, commentApp = '', ...options } = {}) {
     const fake = fakeGitHub({ pulls, ...options })
     const core = fakeCore()
     const pauses = []
@@ -1006,6 +1006,7 @@ describe('selectDependenatorCandidate', () => {
       requested,
       instruction,
       allowQueue,
+      commentApp,
       defaultBranch: 'main',
       workflowFile: 'dependenator.lock.yml',
       wait: async (ms) => pauses.push(ms),
@@ -1013,6 +1014,21 @@ describe('selectDependenatorCandidate', () => {
     })
     return { writes: fake.writes, core, pauses }
   }
+
+  const commentApp = '123:456:dep-test'
+  const checkPrefix = '- Kontroll av publiserte GitHub-sjekker og statuser: '
+  const published = ({ initial = HEAD, final = HEAD, checks = 'feilet', text = '### Analyse' } = {}) => ({
+    id: 33,
+    user: { id: 456, login: 'dep-test[bot]' },
+    performed_via_github_app: { id: 123 },
+    body: [
+      '<!-- dependenator-status 500 600 1 -->', text,
+      '<!-- dependency-validation 500 ' + final + ' ready -->',
+      '<!-- dependency-validation-result 600 1 -->', checkPrefix + checks,
+      '<!-- /dependency-validation-result -->',
+      '<!-- dependenator-head ' + initial + ' -->',
+    ].join('\n'),
+  })
 
   // Fixed texts: the trigger goes into the agent's prompt.
   const humanTrigger = 'oppdateringen krever menneskelig vurdering'
@@ -1275,6 +1291,18 @@ describe('selectDependenatorCandidate', () => {
       assert.equal(core.outputs.previous_fix, `${OLDER}...${FIXED}`)
     })
 
+    it('recovers the whole fix from the app when a newer analysis failed', async () => {
+      const pull = recreated(FIXED)
+      pull.issueComments = [
+        published({ initial: RERUN, final: RERUN }),
+        { id: 78, user: { login: ACTIONS }, body: '<!-- dependenator-uten-analyse 601 -->\n\n<!-- dependenator-head ' + HEAD + ' -->' },
+      ]
+      const scheduled = await select([pull], { commentApp })
+      assert.deepEqual(scheduled.core.outputs, {})
+      const { core } = await select([pull], { instruction: 'Prøv igjen', commentApp })
+      assert.equal(core.outputs.previous_fix, OLDER + '...' + RERUN)
+    })
+
     it('passes the lost fix along with /dependenator', async () => {
       const { core } = await select([recreated(FIXED)], { instruction: 'Gjør rettelsen på nytt' })
       assert.equal(core.outputs.trigger, 'et teammedlem ba om en vurdering')
@@ -1318,6 +1346,15 @@ describe('selectDependenatorCandidate', () => {
 
     it('plans a reset to Dependabot’s commit when the fix can be found again', async () => {
       plansReset(await select([conflicted()], { requested: '' }))
+    })
+
+    it('accepts the app assessment for reset but still requires the Actions bot to have pushed', async () => {
+      const pull = conflicted()
+      pull.issueComments = [published({ final: FIX })]
+      plansReset(await select([pull], { requested: '', commentApp }))
+      pull.activities[0].actor.login = 'dep-test[bot]'
+      const { core } = await select([pull], { requested: '', commentApp })
+      assert.equal(core.outputs.resets, undefined)
     })
 
     it('reads the PR again until GitHub has computed the conflict', async () => {
@@ -1419,6 +1456,63 @@ describe('selectDependenatorCandidate', () => {
       })
 
     const validationRun = (created_at) => ({ display_title: `Avhengighetskontroll #1 · ${HEAD} · 500`, created_at })
+
+    const retry = async (comments, app = commentApp) => {
+      const { writes } = await select([validated('feilet', { issueComments: comments })], { requested: '', commentApp: app })
+      return writes.dispatches.map(d => d.inputs)
+    }
+
+    it('revalidates the existing app comment and ignores quoted status outside the result', async () => {
+      const failed = published({ text: checkPrefix + 'bestått' })
+      assert.deepEqual(await retry([failed]), [{ 'pr-number': '1', 'head-sha': HEAD, 'analysis-run': '500', 'comment-id': '33' }])
+      assert.deepEqual(await retry([published({ checks: 'bestått', text: checkPrefix + 'feilet' })]), [])
+      assert.deepEqual(await retry([published({ final: OLDER })]), [])
+      assert.deepEqual(await retry([failed], ''), [])
+    })
+
+    it('orders the updatable app comment and legacy assessments by analysis run', async () => {
+      const legacy = validated().issueComments[0]
+      const earlier = { ...legacy, body: legacy.body.replace('validation 500', 'validation 49') }
+      const later = { ...legacy, body: legacy.body.replace('validation 500', 'validation 1001') }
+      assert.equal((await retry([published(), earlier]))[0]['comment-id'], '33')
+      assert.deepEqual(await retry([later, published()]), [])
+      assert.equal((await retry([legacy, published()]))[0]['comment-id'], '33')
+    })
+
+    it('requests a fresh assessment for legacy or expired app results, keeping legacy retries local', async () => {
+      const now = new Date('2026-12-14T10:00:00Z')
+      const recent = { ...published(), updated_at: '2026-11-15T10:00:01Z' }
+      const old = { ...published(), updated_at: '2026-11-15T10:00:00Z' }
+      const legacy = validated().issueComments[0]
+      for (const comment of [old, legacy, { ...published(), updated_at: 'unknown' }]) {
+        const { writes, core } = await select([validated('feilet', { issueComments: [comment] })], { requested: '', commentApp, now })
+        assert.deepEqual(writes.dispatches, [])
+        assert.match(core.logs.join('\n'), /\/dependenator/)
+      }
+      assert.equal((await retry([legacy], ''))[0]['comment-id'], '77')
+      const { writes } = await select([validated('feilet', { issueComments: [recent] })], { requested: '', commentApp, now })
+      assert.equal(writes.dispatches[0].inputs['comment-id'], '33')
+    })
+
+    it('rejects the wrong publisher and inconsistent validation or head markers', async () => {
+      for (const mutate of [
+        c => { c.user.id++ }, c => { c.user.login = 'someone[bot]' }, c => { c.performed_via_github_app.id++ },
+        c => { c.body = c.body.replace('status 500', 'status 499') },
+        c => { c.body = c.body.replace('result 600 1', 'result 600 2') },
+        c => { c.body = c.body.replace('result 600 1', 'result 601 1') },
+        c => { c.body = c.body.replace('### Analyse', '<!-- dependency-validation-result 600 1 -->') },
+        c => { c.body = c.body.replace('### Analyse', '<!-- dependenator-head ' + OLDER + ' -->') },
+        c => { c.body = c.body.replace('### Analyse', '<!-- dependenator-status 500 600 1 -->') },
+        c => { c.body = c.body.replace('<!-- /dependency-validation-result -->', checkPrefix + 'feilet\n<!-- /dependency-validation-result -->') },
+      ]) {
+        const comment = published()
+        mutate(comment)
+        assert.deepEqual(await retry([comment]), [])
+      }
+      assert.deepEqual(await retry([published(), published()]), [])
+      const { core } = await select([validated()], { requested: '', commentApp: 'true' })
+      assert.match(core.failures[0], /DEPENDENATOR_COMMENTS/)
+    })
 
     it('validates the same head again when CI has turned green since a failed check', async () => {
       const { writes } = await select([validated('feilet', { validationRuns: [validationRun('2026-12-14T07:59:59.000Z')] })], { requested: '' })

@@ -9,6 +9,8 @@ Velgeren sjekker åpne PR-er fra Dependabot mot standardbranchen, eldste først.
 
 Skriv `/dependenator` i en **ny** PR-kommentar for å prøve igjen. Skriv som personlig bruker med skrivetilgang. Kommandoen fungerer også på utkast og tidligere vurderte PR-er. En instruks kan ikke endre modell, filregler eller kjøre flere PR-er. I Actions kan du også starte én vurdering med PR-nummer.
 
+Med [felles GitHub App](github-app.md) publiserer Dependenator hele vurderingen og valideringen i samme kommentar når kontrollene er ferdige. En ny vurdering oppdaterer den samme kommentaren. Uten app beholder dere publisering fra GitHub Actions. Profilen `manual` har ingen egen validering og bruker GitHub Actions.
+
 ## Oppsett
 
 Kjør `plan` først. For vanlig Gradle og pnpm med både test- og byggeskript foreslås en profil. Gjennomgå `.github/dependenator.json` i appen og kjør `sync` etter endringer. Rediger de genererte filene gjennom oppsettet.

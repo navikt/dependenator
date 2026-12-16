@@ -66,7 +66,7 @@ try {
       if (config.profile === 'manual') console.log('Manuell profil. Sjekk at PR-CI lytter på ready_for_review.')
       if (config.profile !== 'off') console.log('Opprett etiketten dependenator før første kjøring.')
       console.log('Unnta genererte workflow-filer fra Dependabot. Se README.md.')
-      if (config.automerge === 'enabled') console.log('Kontroller miljø, app og merge-kø før merge. Se docs/automerge.md.')
+      if (config.automerge === 'enabled') console.log('Kontroller miljø, app og merge-kø før merge. Bruk sentral tilgang eller egen app. Se docs/automerge.md.')
     }
   }
 } catch (error) {

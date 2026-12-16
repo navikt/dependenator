@@ -1,0 +1,6 @@
+**
+!actions/automerge/automerge.js
+!actions/dependency-validation-report/report.js
+!service/policy.json
+!service/*.mjs
+service/*.test.mjs

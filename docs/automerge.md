@@ -16,6 +16,8 @@ Majoroppdateringer, manglende metadata, endringer av Dependenator eller eSyfos w
 
 ## Slå på godkjenning
 
+Team med [sentral tilgang](github-app.md) følger punkt 1 og 4. Bruk miljøet `dependenator-automerge` begrenset til standardbranchen og la det være uten appnøkkel. Driftsansvarlig må aktivere automerge separat for repoet. Den sentrale tjenesten fordeler åpne oppdateringer i grupper på inntil tre per kjøring. Andre team kan fortsette med sin egen app og følge alle fire punkter.
+
 1. Krev merge-kø og minst én påkrevd CI-sjekk på standardbranchen. Sjekken må kjøre på både `pull_request` og `merge_group`. Sørg for at tester på køen ikke deployer. Slå på tilbaketrekking av gamle godkjenninger ved ny push. Fjern eventuell annen automatisk merge for samme PR-er.
 2. Bruk en GitHub App med **Contents** og **Pull requests** satt til read/write og uten bypass. Gi den bare tilgang til valgte repoer innenfor samme tillitsgrense. En eier av privatnøkkelen har i praksis tilgang til alle installasjonene. Del aldri nøkkelen på tvers av team.
 3. Opprett miljøet `dependenator-automerge` og tillat bare standardbranchen under deployment branches. Verifiser begrensningen før du legger inn nøkkelen. Legg `DEPENDENATOR_APP_CLIENT_ID` og `DEPENDENATOR_APP_SLUG` som miljøvariabler og `DEPENDENATOR_APP_PRIVATE_KEY` som miljøhemmelighet. Slug er navnet før `[bot]`. [GitHub krever at kalleren sender miljøhemmeligheten ved navn](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows). Den genererte workflowen gjør dette.

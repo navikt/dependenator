@@ -1,0 +1,6 @@
+
+  automerge_app:
+    if: vars.DEPENDENATOR_AUTOMERGE == 'true'
+    permissions:
+      id-token: write # Ingen appnøkkel eller tilgang til kode
+    uses: navikt/dependenator/.github/workflows/automerge-app.yaml@<full commit SHA>
