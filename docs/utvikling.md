@@ -15,15 +15,21 @@ Velgeren og kontrollskriptene ligger i [actions/automerge/selector](../actions/a
 
 ## CodeQL for produktet
 
-[Test Dependenator](../.github/workflows/test.yaml) kjører CodeQL med `security-extended` for GitHub Actions, JavaScript/TypeScript, Python og Ruby. Kontrollen gjelder PR-er, merge-kø, push til main og verifiseringen før release. `Produktkontroll` krever at alle fire analyser består. [Rapportkontrollen](../tests/check_codeql.rb) avviser funn, manglende rapport og ufullstendig analyse. Se den aktuelle språkjobben for regel, fil og linje.
+[Test Dependenator](../.github/workflows/test.yaml) er produktets eneste CodeQL-oppsett (Advanced setup). Det kjører `security-extended` for GitHub Actions, JavaScript/TypeScript, Python og Ruby på PR-er, i merge-køen og ved push til `main`. Bare språkjobbene kan skrive til Code scanning. De sender samme rapport til Security som de kontrollerer lokalt. I merge-køen kontrolleres den midlertidige commiten bare lokalt. Ingen databaser lastes opp.
 
-Hver jobb har lesetilgang til kode og kontrollerer rapporten på samme runner. GitHub [avviser separat opplasting av CodeQL-rapporter](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/troubleshoot-sarif-uploads/default-setup-enabled) ved aktivt standardoppsett. Derfor overføres verken rapport eller database. Standardoppsettet oppdaterer Security-fanen separat. Kontroller hvilke språk som faktisk er analysert på siste main før du følger opp gamle varsler. En grønn produktkontroll lukker ingen varsler der.
+`Produktkontroll` krever fire fullførte analyser uten funn. Se språkjobben for regel, fil og linje. Nye spørringer testes når Dependabot oppdaterer den SHA-låste CodeQL-actionen. [Release](../.github/workflows/release.yaml) kontrollerer de seks jobbene fra siste push og fire rapporter i Security for samme commit på `main`, både før og etter miljøgodkjenning. Mangler en rapport, sjekk opplastingen i den aktuelle språkjobben og kjør den på nytt før release.
+
+### Bytt fra Default setup
+
+1. Slå av **Default setup** i **Settings → Advanced Security → CodeQL analysis** før du pusher endringen. Bekreft at `gh api repos/navikt/dependenator/code-scanning/default-setup --jq .state` gir `not-configured`. GitHub [avviser opplasting når Default setup er aktivt](https://docs.github.com/en/code-security/reference/code-scanning/sarif-files/troubleshoot-sarif-uploads/default-setup-enabled).
+2. Bruk den eksisterende arbeidsflyten. Unngå å opprette en ekstra CodeQL-fil i veiviseren. Kontroller alle fire språkjobbene på PR-en.
+3. Etter merge, åpne **Security → Code scanning → Tool status** og bekreft alle fire språk på siste `main`. Sjekk hvilken konfigurasjon eldre varsler tilhører før du følger dem opp.
 
 ## Før første publisering
 
-1. Avklar synlighet og rettigheter til kildekoden. Gi eierteamet administrativ tilgang og bekreft at GitHub kjenner igjen [.github/CODEOWNERS](../.github/CODEOWNERS). Aktiver privat rapportering, secret scanning med push protection, dependency graph, sikkerhetsoppdateringer og CodeQL for JavaScript og Actions der funksjonene er tilgjengelige.
+1. Avklar synlighet og rettigheter til kildekoden. Gi eierteamet administrativ tilgang og bekreft at GitHub kjenner igjen [.github/CODEOWNERS](../.github/CODEOWNERS). Aktiver privat rapportering, secret scanning med push protection, dependency graph, sikkerhetsoppdateringer og Advanced setup som beskrevet over.
 2. Beskytt `main` mot sletting og force-push. Krev PR, godkjenning fra kodeeier, ny godkjenning etter endringer og begge sjekkene `Produktkontroll` og `Kompiler profiler` fra GitHub Actions. Kontroller håndhevingen med en PR og uten bypass.
-3. Aktiver [uforanderlige utgivelser](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) før første tag. Opprett GitHub-miljøet `release`, begrens det til `main` og krev uavhengig godkjenning. Releasejobben har ingen egen privatnøkkel. Den kjører bare etter nye tester av samme commit og kontrollerer etter publisering at utgivelsen er uforanderlig og taggen peker riktig.
+3. Aktiver [uforanderlige utgivelser](https://docs.github.com/en/code-security/concepts/supply-chain-security/immutable-releases) før første tag. Opprett GitHub-miljøet `release`, begrens det til `main` og krev uavhengig godkjenning. Releasejobben har ingen egen privatnøkkel. Etter publisering kontrollerer den at utgivelsen er uforanderlig og taggen peker riktig.
 4. Prøv reell import fra et annet repo med full SHA. Kontroller at [valideringsverktøyene](../actions/validation-tools/action.yaml) lastes fra samme versjon som workflowen med `$/`. Bare bygg og separat skanning sjekker ut appen. Verifiser at en flyttet PR-gren avvises før prosjektkode kjøres.
 
 ## Før en versjon tas i bruk

@@ -20,9 +20,52 @@ concurrency:
 jobs:
   verify:
     if: github.repository == 'navikt/dependenator' && github.ref == 'refs/heads/main' && github.ref_protected
+    name: Bekreft sjekker på main
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
-      contents: read
-    uses: $/.github/workflows/test.yaml
+      actions: read # Bekreft kjøringer og jobber for samme commit
+      security-events: read # Bekreft rapporter på main
+    steps:
+      - &verify_main
+        name: Kontroller testene og CodeQL på valgt commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Bare siste push til main i produktets egen workflow kan godkjenne utgivelsen.
+          runs=$(gh api "repos/$GH_REPO/actions/workflows/test.yaml/runs?branch=main&event=push&head_sha=$TARGET_SHA&per_page=1")
+          run=$(jq -er --arg sha "$TARGET_SHA" --arg repo "$GH_REPO" '
+            .workflow_runs[0] | select(.path == ".github/workflows/test.yaml" and
+              .head_sha == $sha and .head_branch == "main" and .head_repository.full_name == $repo and
+              .event == "push" and .status == "completed" and .conclusion == "success") |
+            .id | numbers' <<<"$runs") || {
+            echo "::error::Mangler grønn kjøring av Test Dependenator på main for $TARGET_SHA."
+            exit 1
+          }
+          jobs=$(gh api "repos/$GH_REPO/actions/runs/$run/jobs?filter=latest&per_page=100")
+          jq -e --arg sha "$TARGET_SHA" --argjson run "$run" '
+            ["CodeQL (actions)", "CodeQL (javascript)", "CodeQL (python)", "CodeQL (ruby)",
+             "Produktkontroll", "Kompiler profiler"] as $required |
+            .jobs as $jobs | .total_count == ($jobs | length) and all($required[]; . as $name |
+              [$jobs[] | select(.name == $name)] | length == 1 and
+              .[0].run_id == $run and .[0].head_sha == $sha and
+              .[0].status == "completed" and .[0].conclusion == "success")' <<<"$jobs" >/dev/null || {
+            echo "::error::Kjøring $run mangler en påkrevd, grønn jobb."
+            exit 1
+          }
+
+          reports=$(gh api "repos/$GH_REPO/code-scanning/analyses?ref=refs/heads/main&tool_name=CodeQL&per_page=100")
+          jq -e --arg sha "$TARGET_SHA" '
+            . as $reports | all(["actions","javascript-typescript","python","ruby"][]; . as $language |
+              [$reports[] | select(.ref == "refs/heads/main" and .commit_sha == $sha and
+                .category == ("/language:" + $language))] | max_by(.id) |
+              .error == "" and .results_count == 0)' <<<"$reports" >/dev/null || {
+            echo "::error::Kontroller alle fire CodeQL-rapportene for $TARGET_SHA i Security."
+            exit 1
+          }
 
   release:
     needs: verify
@@ -33,8 +76,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
+      actions: read # Gjenta kontrollen etter miljøgodkjenning
+      security-events: read # Bekreft at rapportene fortsatt er grønne
       contents: write # Opprett tag og utgivelse etter verifisering
     steps:
+      - *verify_main
       - name: Lag tag og release
         env:
           GH_TOKEN: ${{ github.token }}
