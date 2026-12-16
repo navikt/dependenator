@@ -2,13 +2,13 @@
 
 # Dependenator
 
-Dependenator gjør Dependabot-PR-er klare til gjennomgang. Du får en vurdering på PR-en med hva som er endret, hva det betyr for appen, hvilke tester som besto og hva du bør gjøre videre.
+Dependenator gjør Dependabot-PR-er klare til gjennomgang. GitHub Actions samler vurderingen og valideringen i én kommentar. Der ser du hva som er endret, hva det betyr for appen, hvilke tester som besto og hva du bør gjøre videre.
 
 - **Om natten** vurderer Dependenator oppdateringer med feil i CI, majoroppdateringer og andre endringer som trenger et menneske. Den kan rette kode og tester direkte på Dependabot-branchen. Et menneske godkjenner rettelsene.
 - **På forespørsel** gir `/dependenator` en ny vurdering av én PR. Du kan legge til en instruks, for eksempel `/dependenator Sjekk om oppgraderingen påvirker innloggingen`.
 - **På dagtid** kan [valgfri automerge](docs/automerge.md) legge urørte, godkjente Dependabot-oppdateringer i merge-køen. Den er avslått ved installasjon.
 
-**Felles GitHub App for Nav** er klar for pilot. På tilknyttede repoer samler Dependenator vurderingen og valideringen i én kommentar med eget ikon. Neste kjøring oppdaterer samme kommentar. Teamet trenger ingen appnøkkel. [Se oppsett og tilgang](docs/github-app.md).
+Vurdering, rettelser, validering og forhåndsvisning av automerge fungerer uten egen GitHub App. Aktiv automerge krever enten teamets app eller tilgang til [sentral automerge](docs/github-app.md). Fellestjenesten er klargjort for pilot og krever egen godkjenning og utrulling.
 
 ## Kom i gang
 

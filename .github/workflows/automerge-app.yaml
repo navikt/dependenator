@@ -25,5 +25,3 @@ jobs:
     steps:
       - name: Kontroller køkandidater
         uses: $/actions/app
-        with:
-          capability: automerge

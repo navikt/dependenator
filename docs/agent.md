@@ -7,9 +7,9 @@ Velgeren sjekker åpne PR-er fra Dependabot mot standardbranchen, eldste først.
 3. I profilene med validering blir PR-en et utkast. En separat workflow bygger, tester og kontrollerer siste commit, inkludert en eventuell lockfilcommit. Vurdering og resultat havner i samme kommentar. Grønn validering, positiv vurdering og bekreftet konfliktfri PR kreves for å gjøre den klar til review.
 4. Les kommentaren og diffen. Kontroller særlig endringer i tester, bygg og tilgangsregler. Vanlige PR-sjekker kan vente på godkjenning i Actions etter en push. Godkjenn kjøringen når du har vurdert hva den kan kjøre og deploye. Rapporten lager ingen erstatningssjekker.
 
-Skriv `/dependenator` i en **ny** PR-kommentar for å prøve igjen. Skriv som personlig bruker med skrivetilgang. Kommandoen fungerer også på utkast og tidligere vurderte PR-er. En instruks kan ikke endre modell, filregler eller kjøre flere PR-er. I Actions kan du også starte én vurdering med PR-nummer.
+**Én kommentar per vurdering.** `github-actions[bot]` viser først at kontrollene venter. Resultatene, lenken til kjøringen og neste steg erstatter ventestatusen i samme kommentar. Ny validering av vurderingen oppdaterer resultatene der. En ny analyse får sin egen kommentar, slik at du kan se hvilken kjøring som publiserte hver vurdering. Profilen `manual` gir veiledning om CI i stedet for en automatisk validering.
 
-Med [felles GitHub App](github-app.md) publiserer Dependenator hele vurderingen og valideringen i samme kommentar når kontrollene er ferdige. En ny vurdering oppdaterer den samme kommentaren. Uten app beholder dere publisering fra GitHub Actions. Profilen `manual` har ingen egen validering og bruker GitHub Actions.
+Skriv `/dependenator` i en **ny** PR-kommentar for å prøve igjen. Skriv som personlig bruker med skrivetilgang. Kommandoen fungerer også på utkast og tidligere vurderte PR-er. En instruks kan ikke endre modell, filregler eller kjøre flere PR-er. I Actions kan du også starte én vurdering med PR-nummer.
 
 ## Oppsett
 

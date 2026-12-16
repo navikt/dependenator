@@ -14,7 +14,7 @@ flowchart TD
     D -->|"Eksakt SHA"| V["Bygg, test og CodeQL med lesetilgang"]
     V -->|"Resultat og jobbreferanser"| H["Rapport og menneskelig review"]
     D -->|"Bare urørte oppdateringer"| E["Separat kontroll for automerge"]
-    E -->|"Egen GitHub App, forventet SHA"| Q["GitHubs merge-kø og påkrevd CI"]
+    E -->|"GitHub App, forventet SHA"| Q["GitHubs merge-kø og påkrevd CI"]
 ```
 
 ## Hva må være på plass?
@@ -33,12 +33,18 @@ flowchart TD
 | Manglende sporbarhet | PR-kommentar er knyttet til kjøring og commit. Publisering etterkontrollerer tag og uforanderlighet. | Behold nødvendig historikk og kontroller auditloggen ved avvik. |
 | Datadeling | pnpm henter kjente private pakkenavn separat. Agenten får høyst 100 korte feillinjer per jobb fra inntil fem jobber. Vanlige sensitive mønstre filtreres. | Et filter kan overse verdier. Kontroller dataklassifisering, CI-logger, domener og tilgang til private pakker. |
 | Ukontrollert forbruk | Tom kø bruker ingen modell. Første forsøk, tidsgrenser, maksimalt én push per vurdering og felles kredittgrenser. | Overvåk nye forsøk og samlet forbruk på tvers av repoer. Terskelen per workflow er ingen organisasjonsgrense. |
-| Utvidede rettigheter | Agenten kan lese kode. Separate jobber publiserer, validerer og rapporterer. Aktiv automerge bruker egen app i beskyttet miljø og kontrollerer forventet commit. | GitHub håndhever beskyttelse av grener og miljøer. En appnøkkel gir tilgang til alle appens installasjoner. Unngå bypass. |
+| Utvidede rettigheter | Agenten kan lese kode. Separate jobber publiserer, validerer og rapporterer. Aktiv automerge kontrollerer forventet commit og bruker teamets app eller den sentrale tjenesten. | GitHub håndhever beskyttelse av grener og miljøer. En appnøkkel gir tilgang til alle appens installasjoner. Unngå bypass. |
+
+## App og eierskap
+
+Kommentaren bruker GitHub Actions i teamets eget repo. Vurdering og validering kan aldri bestille sentral automerge. Den separate [automerge-jobben](github-app.md) får bare `id-token: write` i sentral modus. Den sender en signert jobbidentitet til en fast adresse. Tjenesten verifiserer jobb, repo og versjon, leser selv fra GitHub og utfører godkjenning og køforespørsel. Ingen appnøkkel eller installasjonstoken returneres.
+
+Den som kontrollerer appen, nøkkelen eller tjenesten kan påvirke alle valgte repoer. Tilgangslisten i tjenesten begrenser normal bruk. GitHubs installasjonsvalg og regler uten bypass er uavhengige grenser. Vurder eierskap, hendelseshåndtering og hvem som kan endre tjenesten og dens miljø før dere kobler til repoer.
 
 ## Viktige avgrensninger
 
 - GitHub-verktøyene filtrerer på `approved` og bruker repoets jobbtoken. Agenten kan også lese offentlige oppstrømskilder. Internett, Git-innhold og byggelogger må fortsatt behandles som data. Gjennomgang av forslag og trusselkontroll erstatter aldri menneskelig godkjenning av rettelser.
-- Filkontrollen tolker ikke innholdet i Nais-manifester. Med `allowNais` må eier kontrollere blant annet `accessPolicy`, hemmelighetsreferanser, image, ingress og forskjeller mellom miljøer før merge. Dependenator trenger ingen egen registrering som deployrepo i Nais.
+- Filkontrollen tolker ikke innholdet i Nais-manifester. Med `allowNais` må eier kontrollere blant annet `accessPolicy`, hemmelighetsreferanser, image, ingress og forskjeller mellom miljøer før merge. Vurdering og validering krever ingen registrering av Dependenator som deployrepo i Nais.
 - GitHub kan godta en ny push mellom to API-kall. Etterprøv alltid SHA på valideringen. En forespørsel om køplass binder head, mens riktig målgren, gjeldende regler og tester på selve køen må håndheves av GitHub.
 - GitHub Actions-tokens tildeles per jobb. Bare det isolerte pnpm-steget får eksplisitt pakketoken ved frossen installasjon. npm og ny lockfil har en separat prosess med betrodd utgangspunkt. Ikke gi tilgang til flere pakker enn bygget trenger.
 - Bruk [stans og gjenoppretting](../SECURITY.md) ved avvik. [Utviklingsveiledningen](utvikling.md) beskriver testene før lansering.
@@ -46,13 +52,3 @@ flowchart TD
 ## Grunnlag for gjennomgangen
 
 [Security Playbook for GitHub](https://github.com/navikt/security-playbook/blob/main/docs/08-sikker-utvikling/github.md) · [Leverandørkjeden](https://github.com/navikt/security-playbook/blob/main/docs/08-sikker-utvikling/supply-chain.md) · [Dependabot og AppSec](https://github.com/navikt/security-playbook/blob/main/docs/10-verktoy/dependabot.md) · [AppSecs automerge](https://github.com/navikt/automerge-dependabot) · [Navs Actions-instruks](https://github.com/navikt/copilot/blob/main/instructions/github-actions.instructions.md) · [GitHubs sikkerhetsråd](https://docs.github.com/en/actions/reference/security/secure-use) · [Agentiske workflows](https://github.github.com/gh-aw/introduction/architecture/) · [Nais og bygg](https://doc.nais.io/build/how-to/build-and-deploy/) · [Nais accessPolicy](https://docs.nais.io/workloads/reference/access-policies/)
-
-## Felles GitHub App
-
-[Driftsveiledningen](github-app.md) beskriver to atskilte apper i Nais. En egen jobb uten utsjekk bekrefter identiteten med GitHub OIDC. Bare denne jobben får `id-token: write` for tjenestekallet. Tjenesten bekrefter både kalleren og den delte arbeidsflyten. Automerge mottar ingen foreslåtte PR-er eller godkjenninger.
-
-I appmodus holdes bare `add-comment` tilbake med [staged mode](https://github.github.com/gh-aw/reference/staged-mode/). Etter vellykket trusselkontroll og bekreftet commit henter en jobb med lesetilgang én vurdering. Jobben renser tekst, avviser fremmede markører og lagrer en rå JSON-fil i inntil 30 dager. Publisering laster ned denne ene filen uten utpakking. Den håndteres som ubetrodd data. Tjenesten verifiserer kjøring, publiserende jobb, tidsvindu, filens SHA-256, PR og endelig commit. Den konstruerer selv resultatdelen fra GitHub. Vurderingsteksten er rådgivende.
-
-Rapportjobben endrer bare utkaststatus i appmodus. Den krever korrekt app-ID, bot-ID, brukernavn, kjøring, resultat og commit. Ved feil eller tvetydighet skal PR-en følges opp manuelt. Historiske kommentarer fra Actions slettes aldri.
-
-Kommentarappen kan lese PR-er og skrive sakskommentarer. Appen for automerge har skriverettigheter til kode og PR-er og må beskyttes som en produksjonsnøkkel. Hver nøkkel gjelder alle installasjonene til sin app. Begrens begge til utvalgte repoer og begrens hvem som kan endre deploy, tilganger og hemmeligheter i Nais. Ingen av appene skal ha unntak i regelsett. Tilgang til én nøkkel skal aldri være nødvendig for å drifte den andre rollen.

@@ -4,6 +4,7 @@ const PROFILES = new Set(['next-demo', 'next', 'gradle', 'gradle-unittest', 'pnp
 const SHA = /^[0-9a-f]{40}$/
 const NUMBER = /^[1-9][0-9]*$/
 const HANDOFF = /^<!-- dependency-validation ([0-9]+) ([0-9a-f]{40}) (ready|manual) -->$/
+const STOPPED = /^<!-- dependenator-uten-analyse ([1-9][0-9]*)(?: ([0-9a-f]{40}))? -->$/m
 const HEAD_MARKER = /^<!-- dependenator-head ([0-9a-f]{40}) -->$/
 const STATUS = new Map([
   ['success', 'bestått'], ['failure', 'feilet'], ['cancelled', 'avbrutt'], ['skipped', 'ikke kjørt'],
@@ -23,8 +24,10 @@ function assessment(comment, pull, env, repository) {
   if (comment.user?.id !== BOT_ID || comment.user?.login !== 'github-actions[bot]' ||
       comment.performed_via_github_app?.id !== ACTIONS_APP_ID || comment.issue_url !== pull.issue_url) return null
   const lines = comment.body.trimEnd().split('\n')
+  const initial = lines.at(-1).match(HEAD_MARKER)?.[1]
   const provenance = lines.filter(line => line.startsWith('<!-- gh-aw-execution: '))
-  if (provenance.length !== 1) return null
+  const markers = lines.filter(line => line.startsWith('<!-- dependency-validation '))
+  if (!initial || lines.filter(line => HEAD_MARKER.test(line)).length !== 1 || provenance.length !== 1 || markers.length !== 1) return null
   const raw = provenance[0].match(/^<!-- gh-aw-execution: (\{.*\}) -->$/)
   if (!raw) return null
   let data
@@ -33,20 +36,12 @@ function assessment(comment, pull, env, repository) {
       data.aw_workflow_id !== 'dependenator' || data.run_id !== env.ANALYSIS_RUN ||
       data.run_attempt !== '1' || data.publishing_job?.key !== 'safe_outputs' ||
       !positive(data.publishing_job.check_run_id)) return null
-  const result = handoff(lines, env)
-  return result && { ...result, jobId: Number(data.publishing_job.check_run_id) }
-}
-
-function handoff(lines, env) {
-  const initial = lines.at(-1).match(HEAD_MARKER)?.[1]
-  const markers = lines.filter(line => line.startsWith('<!-- dependency-validation '))
-  if (!initial || lines.filter(line => HEAD_MARKER.test(line)).length !== 1 || markers.length !== 1) return null
   const marker = markers[0].match(HANDOFF)
   if (!marker || marker[1] !== env.ANALYSIS_RUN || marker[2] !== env.EXPECTED_HEAD) return null
   const statements = lines.filter(line => line.startsWith('**Vurdering:**'))
   if (marker[3] === 'ready' && (statements.length !== 1 ||
       statements[0] !== '**Vurdering:** Klar for review etter grønn validering.')) return null
-  return { initial, verdict: marker[3] }
+  return { initial, verdict: marker[3], jobId: Number(data.publishing_job.check_run_id) }
 }
 
 // GitHub Actions is shared by all workflows in the repository. Check the
@@ -73,25 +68,39 @@ function summary(env, assessed, runUrl, { conflict = false, unknown = false, wai
     (smoke === 'success' || (smoke === 'skipped' && env.PROFILE !== 'next-demo')) &&
     (deploy === 'success' || deploy === 'skipped')
   const ready = complete && assessed.verdict === 'ready' && !conflict && !unknown
-  let conclusion
-  if (!complete) conclusion = 'Valideringen er ufullstendig eller har feilet. Gjennomgå kjøringen før review.'
-  else if (assessed.verdict !== 'ready') conclusion = 'De automatiske kontrollene besto. Vurderingen over krever manuell oppfølging.'
-  else if (conflict) conclusion = 'De automatiske kontrollene besto, men PR-en har konflikt med default-branchen og må oppdateres før review.'
-  else if (unknown) conclusion = 'GitHub har ikke bekreftet at PR-en kan flettes. Kjør valideringen på nytt når statusen er klar.'
-  else if (assessed.initial === env.EXPECTED_HEAD) conclusion = 'Vurdert som trygg å ta til review uten kodeendring. De planlagte kontrollene besto på denne commiten.'
-  else conclusion = 'Endringene er klare til menneskelig review. De planlagte kontrollene besto på denne commiten.'
+  let status
+  if (env.VALIDATED_HEAD !== env.EXPECTED_HEAD) {
+    status = '⚠️ **Commit ikke bekreftet** · Kontroller siste commit og start valideringen på nytt.'
+  } else if (!complete) {
+    status = '⚠️ **Valideringen er ufullstendig** · Åpne kjøringen og sjekk hva som stoppet før review.'
+  } else if (conflict) {
+    status = '⚠️ **Må oppdateres** · PR-en har konflikt med default-branchen. Løs konflikten og valider på nytt.'
+  } else if (unknown) {
+    status = '⏳ **Venter på GitHub** · GitHub har ikke bekreftet at PR-en kan flettes. Kjør valideringen på nytt når statusen er klar.'
+  } else if (assessed.verdict !== 'ready') {
+    status = '🔎 **Trenger manuell oppfølging** · Kontrollene besto. Avklar funnene i vurderingen før review.'
+  } else if (waiting) {
+    status = '⏳ **PR-CI venter på godkjenning** · Les diffen og godkjenn kjøringen i Actions. Valideringen erstatter ingen påkrevde sjekker.'
+  } else {
+    status = assessed.initial === env.EXPECTED_HEAD
+      ? '✅ **Klar for review** · Kontrollene besto uten kodeendring. Se gjennom oppgraderingen før godkjenning.'
+      : '✅ **Klar for review** · Kontrollene besto etter rettelsen. Se gjennom endringene før godkjenning.'
+  }
   const result = value => STATUS.get(value) ?? 'mangler resultat'
-  const note = ready && waiting
-    ? ['Vanlig PR-CI venter på godkjenning. Gjennomgå diffen og godkjenn kjøringen i Actions. Valideringen erstatter ingen påkrevde sjekker.', '']
-    : []
+  const controls = [
+    ['Bygg og tester', build], ['GitHub-sjekker og statuser', env.CHECKS_RESULT], ['Code Scanning', scan],
+    ['Test av kjørende app', smoke], ['Deploy til dev med etterkontroll', deploy],
+  ]
+  const lines = controls.map(([label, value]) => {
+    const symbol = value === 'success' ? '✅' : value === 'skipped' ? '—' : '⚠️'
+    return `| ${label} | ${symbol} ${result(value)} |`
+  })
   const body = [
-    '### Validering', '', conclusion, '', ...note,
-    `- Bygg og tester: ${result(build)}`,
-    `- Kontroll av publiserte GitHub-sjekker og statuser: ${result(env.CHECKS_RESULT)}`,
-    `- Code Scanning: ${result(scan)}`,
-    `- Test av kjørende applikasjon: ${result(smoke)}`,
-    `- Deploy til dev med etterkontroll: ${result(deploy)}`, '',
-    `[Valideringskjøring](${runUrl}) · Commit \`${env.EXPECTED_HEAD}\``,
+    '## <img src="https://raw.githubusercontent.com/navikt/dependenator/c042f2cec988fc46d433a718a4cfe558b9c88921/docs/assets/dependenator.png" width="36" height="36" align="absmiddle" alt=""> Dependenator', '', status, '',
+    '| Kontroll | Resultat |', '| --- | --- |', ...lines, '',
+    `[Se valideringen](${runUrl}) · ${env.VALIDATED_HEAD === env.EXPECTED_HEAD ? 'Commit' : 'Forespurt commit'} \`${env.EXPECTED_HEAD.slice(0, 12)}\``,
+    // Velgeren bruker denne linjen ved ny validering når PR-sjekkene blir grønne.
+    '<!--', `- Kontroll av publiserte GitHub-sjekker og statuser: ${result(env.CHECKS_RESULT)}`, '-->',
   ].join('\n')
   return { ready, body }
 }
@@ -104,7 +113,8 @@ function updateBody(body, text, run, attempt) {
   const pending = lines.indexOf('<!-- dependency-validation-pending -->')
   const pendingEnd = lines.indexOf('<!-- /dependency-validation-pending -->')
   if (pending !== -1 || pendingEnd !== -1) {
-    if (pending < 0 || pendingEnd < pending) throw Error('Ugyldig ventestatus i kommentaren.')
+    if (pending < 0 || pendingEnd < pending || lines.lastIndexOf('<!-- dependency-validation-pending -->') !== pending ||
+        lines.lastIndexOf('<!-- /dependency-validation-pending -->') !== pendingEnd) throw Error('Ugyldig ventestatus i kommentaren.')
     lines.splice(pending, pendingEnd - pending + 1)
   }
   const prefix = '<!-- dependency-validation-result '
@@ -120,7 +130,7 @@ function updateBody(body, text, run, attempt) {
     if (BigInt(saved[1]) > BigInt(run) || (saved[1] === run && BigInt(saved[2]) > BigInt(attempt))) return null
     lines.splice(start, finish - start + 1)
   }
-  return [lines.join('\n').trimEnd(), `${prefix}${run} ${attempt} -->\n${text}\n${end}`, last].join('\n\n')
+  return [`${prefix}${run} ${attempt} -->\n${text}\n${end}`, lines.join('\n').trim(), last].join('\n\n')
 }
 
 // PR workflows may wait for approval after a bot push. Give the reviewer
@@ -132,70 +142,17 @@ async function awaitingApproval(github, api, head) {
   return data.workflow_runs.some(run => run.event === 'pull_request')
 }
 
-// Appen oppdaterer én kommentar. Tidspunktet den ble opprettet kan høre til
-// en tidligere vurdering. Kontroller derfor både avsender og siste kjøring.
-async function appReport({ github, api, env, pull, run, info, current, same, changeDraft }) {
-  const app = /^([1-9][0-9]*):([1-9][0-9]*):([a-z0-9][a-z0-9-]{0,99})$/.exec(env.DEPENDENATOR_COMMENTS)
-  if (!app || !positive(app[1]) || !positive(app[2])) throw Error('Ugyldig appidentitet.')
-  const own = c => c.user?.id === Number(app[2]) && c.user.login === app[3] + '[bot]' &&
-    c.performed_via_github_app?.id === Number(app[1]) && c.issue_url === pull.issue_url &&
-    c.body?.startsWith('<!-- dependenator-status ')
-  const comments = await github.paginate(github.rest.issues.listComments, { ...api, issue_number: Number(env.PR_NUMBER), per_page: 100 })
-  const matches = comments.filter(own)
-  const comment = matches[0]
-  if (matches.length !== 1 || !positive(String(comment.id)) ||
-      (env.COMMENT_ID !== 'app' && String(comment.id) !== env.COMMENT_ID)) {
-    throw Error('Fant ikke én bekreftet kommentar fra Dependenator.')
-  }
-  const lines = comment.body.trimEnd().split('\n')
-  const order = /^<!-- dependenator-status ([0-9]+) ([0-9]+) ([0-9]+) -->$/.exec(lines[0])
-  if (!order || !order.slice(1).every(positive)) throw Error('Ugyldig kjøringsmarkør.')
-  const [, analysis, validation, attempt] = order
-  for (const [saved, expected] of [[analysis, env.ANALYSIS_RUN], [validation, run], [attempt, env.GITHUB_RUN_ATTEMPT]]) {
-    if (saved === expected) continue
-    if (Number(saved) > Number(expected)) return info('En nyere vurdering eller validering er publisert.')
-    break
-  }
-  // En omkjøring av bare rapportjobben bruker resultatet fra publiseringsforsøket.
-  const assessed = handoff(lines, env)
-  const marker = lines.findIndex(l => HANDOFF.test(l))
-  const start = lines.indexOf(`<!-- dependency-validation-result ${run} ${attempt} -->`)
-  const end = lines.indexOf('<!-- /dependency-validation-result -->')
-  if (analysis !== env.ANALYSIS_RUN || validation !== run || !assessed ||
-      lines.filter(l => l.startsWith('<!-- dependenator-status ')).length !== 1 ||
-      lines.filter(l => l.startsWith('<!-- dependency-validation-result ')).length !== 1 ||
-      lines.filter(l => l.startsWith('<!-- /dependency-validation-result')).length !== 1 ||
-      lines.filter(l => l.startsWith('<!-- dependenator-head ')).length !== 1 ||
-      lines.some(l => l.startsWith('<!-- gh-aw-execution:')) ||
-      start <= marker || end <= start + 1 ||
-      (assessed.verdict === 'ready' && lines.findIndex(l => l.startsWith('**Vurdering:**')) >= marker)) {
-    throw Error('Ugyldig vurdering eller resultat for denne kjøringen.')
-  }
-
-  const latest = (await github.rest.issues.getComment({ ...api, comment_id: comment.id })).data
-  if (latest.id !== comment.id || !own(latest) || latest.body !== comment.body) return info('Vurderingen er endret.')
-  const before = await current()
-  if (!same(before)) return info('PR-head er endret.')
-  const canMerge = pr => pr.mergeable === true && pr.mergeable_state !== 'dirty'
-  const promote = lines[1] === '### Dependenator · Klar for review' && summary(env, assessed, '').ready && canMerge(before)
-  if (await changeDraft(before, !promote) && promote) {
-    const after = await current()
-    if (after.state === 'open' && (!same(after) || !canMerge(after))) await changeDraft(after, true)
-  }
-}
-
 async function report({ github, context, env, info }) {
   const repository = context.payload.repository
   const run = String(context.runId)
   if (context.eventName !== 'workflow_dispatch' || context.ref !== `refs/heads/${repository.default_branch}`) {
     throw Error('Rapporten krever en manuell workflow på default-branchen.')
   }
-  const app = Boolean(env.DEPENDENATOR_COMMENTS)
-  if (![env.PR_NUMBER, env.ANALYSIS_RUN, run, env.GITHUB_RUN_ATTEMPT].every(positive) ||
-      !(positive(env.COMMENT_ID) || (app && env.COMMENT_ID === 'app')) ||
+  if (![env.PR_NUMBER, env.ANALYSIS_RUN, env.COMMENT_ID, run, env.GITHUB_RUN_ATTEMPT].every(positive) ||
       !SHA.test(env.EXPECTED_HEAD) || !PROFILES.has(env.PROFILE)) throw Error('Ugyldige rapportparametere.')
   const api = { ...context.repo }
   const prApi = { ...api, pull_number: Number(env.PR_NUMBER) }
+  const commentApi = { ...api, comment_id: Number(env.COMMENT_ID) }
   const current = async () => (await github.rest.pulls.get(prApi)).data
   const same = p => openAtHead(p, repository.full_name, repository.default_branch, env.EXPECTED_HEAD)
   const changeDraft = async (pull, draft) => {
@@ -212,23 +169,29 @@ async function report({ github, context, env, info }) {
       analysisRun.head_branch !== repository.default_branch || analysisRun.head_repository?.id !== repository.id) {
     throw Error('Vurderingen er ikke fra forventet workflow på default-branchen.')
   }
-  if (app) return appReport({ github, api, env, pull, run, info, current, same, changeDraft })
-  const commentApi = { ...api, comment_id: Number(env.COMMENT_ID) }
   const comment = (await github.rest.issues.getComment(commentApi)).data
   const assessed = assessment(comment, pull, env, repository)
   if (comment.id !== Number(env.COMMENT_ID) || !assessed) throw Error('Fant ingen bekreftet vurdering av denne PR-commiten.')
   await verifyPublisher(github, api, analysisRun, comment, assessed.jobId)
   // A second assessment can request manual follow-up on the same commit.
   // An older validation must not undo that decision or promote its own result.
-  const comments = await github.paginate(github.rest.issues.listComments, { ...api, issue_number: Number(env.PR_NUMBER), per_page: 100 })
-  for (const candidate of comments) {
-    if (candidate.id === Number(env.COMMENT_ID) || candidate.user?.id !== BOT_ID) continue
-    const marker = candidate.body.split('\n').map(line => line.match(HANDOFF)).find(Boolean)
-    if (marker && positive(marker[1]) && BigInt(marker[1]) > BigInt(env.ANALYSIS_RUN) &&
-        assessment(candidate, pull, { ...env, ANALYSIS_RUN: marker[1] }, repository)) {
-      return info('En nyere vurdering gjelder samme commit.')
-    }
+  async function superseded() {
+    const comments = await github.paginate(github.rest.issues.listComments, { ...api, issue_number: Number(env.PR_NUMBER), per_page: 100 })
+    return comments.some(candidate => {
+      if (candidate.id === Number(env.COMMENT_ID) || candidate.user?.id !== BOT_ID ||
+          candidate.user.login !== 'github-actions[bot]' || candidate.issue_url !== pull.issue_url) return false
+      // Også en stoppet analyse kan kreve manuell oppfølging uten å ha bestilt validering.
+      const stopped = candidate.body.match(STOPPED)
+      if (stopped && positive(stopped[1]) && BigInt(stopped[1]) > BigInt(env.ANALYSIS_RUN)) {
+        const initial = candidate.body.trimEnd().split('\n').at(-1).match(HEAD_MARKER)?.[1]
+        if (initial && (stopped[2] ?? initial) === env.EXPECTED_HEAD) return true
+      }
+      const marker = candidate.body.split('\n').map(line => line.match(HANDOFF)).find(Boolean)
+      return marker && positive(marker[1]) && BigInt(marker[1]) > BigInt(env.ANALYSIS_RUN) &&
+        assessment(candidate, pull, { ...env, ANALYSIS_RUN: marker[1] }, repository)
+    })
   }
+  if (await superseded()) return info('En nyere vurdering gjelder samme commit.')
   const url = `${context.serverUrl}/${repository.full_name}/actions/runs/${run}/attempts/${env.GITHUB_RUN_ATTEMPT}`
   const latest = await current()
   if (!same(latest)) return info('PR-head endret seg før rapportering.')
@@ -249,6 +212,7 @@ async function report({ github, context, env, info }) {
   const body = ready && !promote ? blocked(beforeToggle) : updated
   if (body !== comment.body) await github.rest.issues.updateComment({ ...commentApi, body })
   if (beforeToggle.draft === !promote) return
+  if (promote && await superseded()) return info('En nyere vurdering har overtatt før review.')
   const beforeMutation = await current()
   if (!same(beforeMutation)) return info('PR-head endret seg etter rapportering.')
   if (promote && !canMerge(beforeMutation)) {
@@ -263,4 +227,4 @@ async function report({ github, context, env, info }) {
     }
   }
 }
-module.exports = { assessment, report, summary, updateBody, verifyPublisher }
+module.exports = { assessment, report, summary, updateBody }

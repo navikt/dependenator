@@ -85,7 +85,7 @@ test('feil i kontroll, push eller lockfil stopper validering', async () => {
     const f = setup(); Object.assign(f.env, change); f.pr.head.sha = f.env.PUSHED || initial
     await f.run()
     assert.deepEqual(f.writes, ['edit'])
-    assert.ok(f.analysis.body.includes('må følges opp manuelt'))
+    assert.ok(f.analysis.body.includes('Trenger manuell oppfølging'))
     assert.ok(!f.analysis.body.includes('<!-- dependency-validation '))
     // Velgeren tar ikke samme head igjen etter en feilet analyse.
     assert.ok(f.analysis.body.endsWith('<!-- dependenator-head ' + initial + ' -->'))
@@ -101,11 +101,10 @@ test('en feilet analyse beholder ikke agentens egne overleveringsmarkører', asy
   assert.ok(f.analysis.body.endsWith('<!-- dependenator-head ' + initial + ' -->'))
 })
 
-test('annen forfatter, manglende eller flertydig bevis og feil kjøring gir ingen bestilling', async () => {
+test('annen forfatter, manglende bevis og feil kjøring gir ingen bestilling', async () => {
   for (const mutate of [
     f => { f.analysis.user.id = 42 }, f => { f.analysis.body = ready },
     f => { f.analysis.body = f.analysis.body.replace('"run_id":"70"', '"run_id":"69"') },
-    f => { f.comments.push({...f.analysis, id: 12}) }
   ]) {
     const f = setup(); mutate(f); await f.run()
     assert.deepEqual(f.writes, ['new'])
@@ -175,23 +174,71 @@ test('bare en automatisk bestilling uten instruks kan starte neste PR', () => {
   assert.ok(condition.includes("github.event_name == 'workflow_dispatch' && github.run_attempt == '1' && github.actor_id == '41898282' && !github.event.inputs.instruction"))
 })
 
-test('App-modus bestiller validering uten å kommentere fra Actions', async () => {
+test('samme kommentar går fra venting via feil til grønt uten å miste vurdering eller avsender', async () => {
+  const { assessment, summary, updateBody } = require('../../actions/dependency-validation-report/report')
   const f = setup()
-  f.comments.length = 0
-  Object.assign(f.env, { APP_IDENTITY: '88:77:dep-test', REVIEW_RESULT: 'success' })
   await f.run()
-  assert.deepEqual(f.writes, ['label', 'dispatch'])
-  assert.equal(f.dispatches[0].inputs['comment-id'], 'app')
-  assert.equal(f.dispatches[0].inputs['head-sha'], initial)
-  assert.equal(f.comments.length, 0)
+  const pending = f.analysis.body
+  const title = pending.split('\n').find(line => line.startsWith('## <img '))
+  assert.match(title, /raw\.githubusercontent\.com\/navikt\/dependenator\/[0-9a-f]{40}\/docs\/assets\/dependenator\.png".* Dependenator$/)
+  assert.match(pending, /Avventer validering/)
+  const env = { ANALYSIS_RUN: '70', EXPECTED_HEAD: initial, VALIDATED_HEAD: initial, PROFILE: 'pnpm',
+    VALIDATION_RESULT: 'success', BUILD_RESULT: 'success', SCAN_RESULT: 'success', CHECKS_RESULT: 'failure',
+    SMOKE_RESULT: 'skipped', DEPLOY_RESULT: 'skipped' }
+  const verify = body => assessment({ ...f.analysis, body, performed_via_github_app: { id: 15368 } },
+    f.pr, env, { id: 17, full_name: 'org/app' })
+  const assess = verify(pending)
+  assert.equal(assess.verdict, 'ready')
+  const render = (body, attempt) => updateBody(body, summary(env, assess, 'https://github.com').body, '71', attempt)
+  const failed = render(pending, '1')
+  assert.doesNotMatch(failed, /✅ \*\*Klar for review/)
+  assert.equal(failed.match(/Klar for review/g).length, 1)
+  assert.ok(failed.includes('<!--\n' + ready + '\n-->'))
+  assert.match(failed, /^- Kontroll av publiserte GitHub-sjekker og statuser: feilet$/m)
+  env.CHECKS_RESULT = 'success'
+  const passed = render(failed, '2')
+  assert.equal(render(passed, '2'), passed)
+  assert.match(passed, /✅ \*\*Klar for review\*\*/)
+  for (const body of [failed, passed]) {
+    assert.deepEqual(verify(body), assess)
+    assert.equal(body.split(title).length, 2)
+    assert.equal(body.match(/Ingen kodeendring trengs/g).length, 1)
+    assert.doesNotMatch(body, /Avventer validering/)
+  }
+  assert.equal(f.comments.length, 1)
 })
 
-test('Ufullstendig appvurdering skal ikke publisere en reservekommentar eller godkjenne', async () => {
-  for (const input of [{ APP_IDENTITY: 'true' }, { GUARDS_OK: 'false' }, { REVIEW_RESULT: 'skipped' },
-    { PUSH_REQUESTED: 'true' }, { PUSH_FAILURES: '1' }]) {
-    const f = setup()
-    Object.assign(f.env, { APP_IDENTITY: '88:77:dep-test', REVIEW_RESULT: 'success' }, input)
-    await assert.rejects(f.run(), /Mangler bekreftet vurdering/)
-    assert.deepEqual(f.writes, [])
-  }
+test('en stanset pakkeendring får én forklaring også ved nytt forsøk', async () => {
+  const f = setup()
+  f.comments.length = 0
+  Object.assign(f.env, { GUARDS_OK: 'false', PACKAGE_RESULT: 'failure' })
+  await f.run()
+  f.env.GITHUB_RUN_ATTEMPT = '2'
+  await f.run()
+  assert.equal(f.comments.length, 1)
+  assert.match(f.comments[0].body, /stoppet pushen/)
+  assert.equal(f.dispatches.length, 0)
+})
+
+test('flere analyser fra samme kjøring gir verken en tredje kommentar eller validering', async () => {
+  const f = setup()
+  f.comments.push({ ...f.analysis, id: 12 })
+  await assert.rejects(f.run, /Flere vurderinger/)
+  assert.deepEqual(f.writes, [])
+})
+
+test('omkjøring som bekrefter lockfila erstatter feilen i samme kommentar', async () => {
+  const f = setup()
+  Object.assign(f.env, { PUSHED: pushed, TREE: final, LOCK_RESULT: 'failure' })
+  f.pr.head.sha = pushed
+  await f.run()
+  assert.match(f.analysis.body, /Trenger manuell oppfølging/)
+  Object.assign(f.env, { GITHUB_RUN_ATTEMPT: '2', FINAL: final, LOCK_RESULT: 'success' })
+  f.pr.head.sha = final
+  await f.run()
+  assert.equal(f.comments.length, 1)
+  assert.equal(f.analysis.body.match(/dependenator\.png/g).length, 1)
+  assert.doesNotMatch(f.analysis.body, /Trenger manuell oppfølging|dependenator-uten-analyse/)
+  assert.ok(f.analysis.body.includes('<!-- dependency-validation 70 ' + final + ' ready -->'))
+  assert.equal(f.dispatches.length, 1)
 })

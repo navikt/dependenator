@@ -1,7 +1,7 @@
 apiVersion: nais.io/v1alpha1
 kind: Application
 metadata:
-  name: dependenator-{{capability}}
+  name: dependenator-automerge
   namespace: team-esyfo
   labels:
     team: team-esyfo
@@ -27,18 +27,14 @@ spec:
     limits:
       memory: 256Mi
   ingresses:
-    - "{{origin}}/v1/{{capability}}"
+    - "https://dependenator-automerge.nav.no/v1/automerge"
   accessPolicy:
     outbound:
       external:
         - host: api.github.com
         - host: token.actions.githubusercontent.com
   env:
-    - name: DEPENDENATOR_CAPABILITY
-      value: "{{capability}}"
-    - name: DEPENDENATOR_ORIGIN
-      value: "{{origin}}"
     - name: DEPENDENATOR_RELEASE_SHA
       value: "{{sha}}"
   envFrom:
-    - secret: dependenator-{{capability}}
+    - secret: dependenator-automerge

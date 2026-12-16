@@ -1,79 +1,60 @@
-# Felles GitHub App
+# Sentral automerge for Nav
 
-<img src="assets/dependenator.png" width="80" align="right" alt="">
+**Status** · Forberedt for pilot. Ingen repoer har tilgang som standard. Eierskap, app, drift og pilot må avklares med GitHub-forvalterne og AppSec før bruk.
 
-Dependenator publiserer én kommentar med eget navn og ikon på hver vurderte Dependabot-PR. Den samler vurderingen, anbefalingen, resultatet fra hver kontroll og lenker til begge kjøringer. Appen oppdaterer kommentaren ved ny validering eller vurdering. Godkjenning og merge-kø er en separat tjeneste. Ingen av dem gir appnøkler eller installasjonstokener til teamets workflows.
+Teamet velger sentral automerge i en PR. En egen tjeneste på Nais kontrollerer kandidatene, godkjenner og ber om køplass. Teamets workflow får aldri appnøkkelen eller et GitHub-token fra tjenesten. Vurdering, kommentarer og validering går som før i teamets repo.
 
 ## For teamet
 
-1. Be driftsansvarlig om tilgang for `navikt/<repo>`. Be om kommentarer først. Automerge krever en egen beslutning.
-2. Følg [hurtigstarten](../README.md#kom-i-gang) eller [oppgrader](migrering.md#oppgrader-dependenator) til en utgivelse driftsansvarlig har aktivert. Få installasjons-PR-en gjennomgått og merget.
-3. Skriv `/dependenator` på en Dependabot-PR. Når valideringen er ferdig, kontroller at én kommentar viser hele vurderingen og valideringen for riktig commit. Profilene `manual` og `off` har ingen separat validering og bruker ikke kommentarappen.
+1. Start med [lesemodus](automerge.md). Kontroller at merge-køen håndhever påkrevde tester ved både `pull_request` og `merge_group`, at en ny push fjerner godkjenninger og at køen ikke deployer.
+2. Be driftsansvarlig om tilgang for `navikt/<repo>`. Oppgi standardgren og Dependenator-versjon. Opprett miljøet `dependenator-automerge` uten appnøkkel og begrens det til standardgrenen.
+3. Når tilgangen er bekreftet, stans eventuell gammel automerge. Kontroller ventende jobber, godkjenninger og køplass. Fjern eventuell lokal nøkkel fra miljøet. Kjør fra apprepoet med samme utgitte versjon som repoet bruker.
 
-Teamet trenger verken ny kommandosyntaks, klient-ID eller privatnøkkel. Uten tilkobling fortsetter vanlig vurdering som før. For [automerge](automerge.md), begynn med `preview`. Etter egen verifisering av merge-kø og påkrevde sjekker kan dere aktivere `enabled`.
+   ```sh
+   node ../dependenator/bin/dependenator.mjs sync --automerge central
+   node ../dependenator/bin/dependenator.mjs check
+   ```
+
+4. Kontroller diffen i en PR. Se etter én jobb som kaller `automerge-app.yaml` med full SHA og bare `id-token: write`. Kjør på én egnet PR i åpningstiden. Ved feil, kontroller Actions, reviews og køplass før neste kjøring. For å gå tilbake, deaktiver workflowen, be om fjerning av tilgangen og bruk `sync --automerge preview`.
 
 ## For driftsansvarlig
 
-Start med ett pilotrepo. Avklar tjenesteeierskap, apprettigheter, domener og utrulling med GitHub-administrator, Nais og AppSec. Alt er avslått med [tom tilgangsliste](../service/policy.json).
+### App og tilgang
 
-### 1. Opprett appene
+Avklar om Nav allerede tilbyr en egnet tjeneste. Ved egen drift, følg [Navs GitHub-veiledning](https://github.com/navikt/security-playbook/blob/main/docs/08-sikker-utvikling/github.md#hvordan-opprette-github-app) med `#github-support` og [AppSecs råd](https://github.com/navikt/security-playbook/blob/main/docs/10-verktoy/dependabot.md#automatisk-merge-av-dependabot-pr-er). Avtal hvem som eier drift, tilgang, endringer og hendelser.
 
-[Registrer](https://docs.github.com/en/apps/creating-github-apps/registering-a-github-app/registering-a-github-app) private, organisasjonseide apper i `navikt`. Bruk ledige navn og [ikonet](assets/dependenator.png). Bruk repoets URL som hjemmeside. Ingen webhook, brukerpålogging eller organisasjonstilganger trengs. Metadata er lesbar som standard.
+- Bruk én privat app eid av `navikt`. Installer kun på godkjente repoer med **Only select repositories**, uten bypass, webhook eller organisasjonstilganger. Bruk gjerne [logoen](assets/dependenator.png).
+- Gi **Actions**, **Checks** og **Commit statuses** lesetilgang og **Contents** og **Pull requests** lese- og skrivetilgang. GitHub gir også Metadata read. Tjenesten avviser utvidede rettigheter. Ved avslag på en workflow-oppdatering, følg opp manuelt.
+- En [appnøkkel gjelder alle appens installasjoner](https://docs.github.com/en/apps/creating-github-apps/about-creating-github-apps/best-practices-for-creating-a-github-app). En ekstra nøkkel isolerer ingen team. Før eventuell gjenbruk av en teamapp, kartlegg alle brukere og avhengigheter til botnavnet, flytt dem, tilbakekall gamle nøkler og la utstedte token utløpe. Bekreft ny eksklusiv nøkkelkontroll før appen får tilgang til flere repoer.
 
-| Rolle | Foreslått navn | Repository permissions | Nais-hemmelighet |
-| --- | --- | --- | --- |
-| `comments` | Dependenator | Actions og Pull requests read, Issues write | `dependenator-comments` |
-| `automerge` | Dependenator Merge | Actions, Checks og Commit statuses read, Contents og Pull requests write | `dependenator-automerge` |
+### Konfigurasjon og utrulling
 
-Installer på **Only select repositories**. Velg bare godkjente repoer for hver app. Ingen bypass. Tjenesten avviser installasjoner på alle repoer, feil rettigheter og feil organisasjon. Kontroller at en eventuell privat app er synlig med riktig navn og ikon i pilotrepoet. Bruk faktisk app-ID, slug og numerisk bot-ID.
+Registrer produktrepoet for bygg og deploy i `team-esyfo`. Avklar ingressen `https://dependenator-automerge.nav.no/v1/automerge` og kontroller direkte HTTPS uten omdirigering. Beskytt `deploy-automerge` i produktrepoet med krav om godkjenning og begrensning til beskyttet `main`. Begrens skrivetilgang til tjenesten og hemmeligheten.
 
-```sh
-gh api 'users/APP-SLUG%5Bbot%5D' --jq '{login,id}'
-```
+Opprett [Nais-hemmeligheten](https://doc.nais.io/services/secrets/how-to/console/index.html) `dependenator-automerge` i `prod-gcp` med følgende verdier.
 
-### 2. Koble til ett repo
+| Felt | Verdi |
+| --- | --- |
+| `DEPENDENATOR_APP_ID` | Numerisk app-ID |
+| `DEPENDENATOR_APP_SLUG` | Navnet før `[bot]` |
+| `DEPENDENATOR_BOT_ID` | Numerisk ID fra `gh api 'users/APP-SLUG%5Bbot%5D' --jq .id` |
+| `DEPENDENATOR_APP_PRIVATE_KEY` | Full PEM med linjeskift. Hold nøkkelen unna chat, bygg, logger og kommandolinjer. |
+| `DEPENDENATOR_POLICY` | Kontrollert JSON fra kommandoen under. Standard er [tom liste](../service/policy.json). |
 
-Lag én [hemmelighet i Nais Console](https://doc.nais.io/services/secrets/how-to/console/index.html) per aktiv rolle i `team-esyfo` på `prod-gcp`. Legg bare til verdiene under. Bruk hver apps egen nøkkel. Behandle PEM direkte i godkjent hemmelighetslager. Hold den unna logger, chat, kommandolinjer og GitHub Actions.
-
-- `DEPENDENATOR_APP_ID` er numerisk GitHub App-ID.
-- `DEPENDENATOR_APP_SLUG` er navnet før `[bot]`.
-- `DEPENDENATOR_BOT_ID` er ID-en fra oppslaget over.
-- `DEPENDENATOR_APP_PRIVATE_KEY` er den fullstendige PEM-nøkkelen med linjeskift.
-- `DEPENDENATOR_POLICY` er én JSON-linje fra kommandoen under. Uten denne verdien brukes repoets tomme standardliste.
-
-Fra Dependenator-repoet, erstatt `navikt/eksempel` med piloten. Verktøyet leser GitHub-metadata og skriver et forslag til standard ut. Det endrer ingen tilganger.
+Kjør fra produktrepoet. Kommandoen leser GitHub og foreslår en komplett liste uten å endre tilganger.
 
 ```sh
-node bin/tilgang.mjs comments navikt/eksempel
+node bin/tilgang.mjs navikt/eksempel
 ```
 
-Hver liste **erstatter hele listen for rollen**. Ta med alle tilknyttede repoer, og bare gjennomgåtte utgivelser. SHA-en som er deployet, er automatisk tillatt. Ved oppgradering, legg inn alle eldre versjoner som fortsatt er i bruk **før** ny deploy. Kontroller repo-ID, standardgren og versjoner i forslaget. Fjern utdaterte versjoner når alle team er oppgradert.
+Hvert forslag erstatter hele listen. Ta med alle godkjente repoer i samme kommando. Bekreft navn, ID og standardgren. Lister fra den tidligere piloten med flere roller avvises. Utrullet SHA er automatisk tillatt. Før oppgradering, legg til eldre godkjente utgivelser som fortsatt er i bruk som ekstra argumenter (`vX.Y.Z`). Fjern dem etter migrering.
 
-```sh
-node bin/tilgang.mjs comments navikt/eksempel navikt/annet-repo v0.1.1
-```
+Kjør [Deploy Dependenator til Nais](../.github/workflows/deploy.yaml) manuelt når siste uforanderlige utgivelse peker på siste `main`. Verifiser digest, oppstart og konfigurasjon etter deploy eller endring av hemmeligheten. En vanlig utgivelse ruller ikke ut tjenesten.
 
-Bruk `automerge` i stedet for `comments` for den andre tjenesten. Hver rolle skal ha sin egen liste. Oppbevar lister med interne reponavn i Nais. Ved endringer, verifiser at tjenesten har startet med ny liste.
+### Kontroll og stans
 
-### 3. Deploy og aktiver
+Tjenesten sjekker [OIDC-identiteten](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows), aktiv jobb, tilgangsliste og installasjon. Den oppretter et kortlevd installasjonstoken for ett repo og tilbakekaller det etter bruk. Ved omstart av den ene replikaen forsvinner sperren mot gjenbruk i minnet. Kontrollene av aktiv jobb og GitHubs regler gjelder fortsatt.
 
-1. Registrer produktrepoet for bygg og deploy i `team-esyfo`. Bekreft at `dependenator.nav.no` og eventuelt `dependenator-automerge.nav.no` kan brukes. Adressene er låst i tjenesten, klienten og [Nais-oppsettet](../service/nais/). Kontroller at ingressen støtter direkte HTTPS-kall fra GitHub uten omdirigering.
-2. Begrens GitHub-miljøene `deploy-comments` og `deploy-automerge` til beskyttet `main` i produktrepoet. Begrens hvem som kan deploye og endre Nais-hemmeligheter. En vanlig release utruller ingen tjeneste.
-3. Vent på en uforanderlig utgivelse som inneholder tjenesten og som peker på siste `main`. Kjør [Deploy Dependenator til Nais](../.github/workflows/deploy.yaml) for `comments`. Verifiser oppstart og image-digest. Aktiver automerge separat etter piloten.
-4. Sett [Actions-variabelen](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-variables#creating-configuration-variables-for-an-organization) `DEPENDENATOR_COMMENTS` til `<app-ID>:<bot-ID>:<slug>` for de utvalgte repoene, for eksempel `12345:67890:dependenator`. Bruk verdiene fra kommentarappen. Variabelen er offentlig identitetsinformasjon. Den gir ingen tilgang alene. Den må være tom eller utelatt i lokal modus. Bytt fra en eventuell tidligere verdi `true` før oppstart.
-5. For sentral automerge, krev [kø og påkrevde sjekker](automerge.md). Begrens miljøet `dependenator-automerge` i konsumentrepoet til standardbranchen. Fjern eventuell gammel lokal appnøkkel ved overgang. Bruk `DEPENDENATOR_AUTOMERGE=true` kun for separat godkjente repoer. Tom variabel velger eksisterende lokal app ved `enabled`. `preview` og `off` kan aldri kalle godkjenningsappen.
+Test ett repo først. Bekreft at en grønn patch kan gå i kø, at manglende sjekker stopper godkjenning og at en avvist køplass utløser tilbaketrekking av review. Test også ny commit, workflow-oppdatering og avslag for repo uten tilgang. Følg API-kvoten. Bruk repo-ID og kjørings-ID i loggene ved feilsøking.
 
-### 4. Bekreft piloten
-
-- Kjør `/dependenator` og kontroller en nattlig vurdering. Bekreft én kommentar fra appen med riktig commit, full vurdering, kontroller og lenker. Gjenta på samme PR og bekreft at kommentar-ID er uendret. Kontroller også at en eldre kjøring ikke kan overskrive en nyere vurdering eller endre utkaststatus. Tidligere kommentarer fra Actions beholdes. Bruk `/dependenator` for å starte en ny samlet vurdering av en eldre PR.
-- Kontroller en mislykket validering. Den skal aldri rapporteres som klar for review. En avvist vurdering eller feil i publisering gir ingen reservekommentar. Kontroller Actions, og kjør feilede publiseringsjobber på nytt. Hvis vurderingsfilen er utløpt eller mangler, start en ny vurdering med `/dependenator`.
-- Test automerge i lesemodus, deretter med en isolert pilot. Kontroller at appen kan legge en grønn patch i køen, at manglende sjekk stopper merge og at en godkjenning trekkes tilbake ved avvist køplass. Sjekk reglene for tilbaketrekking av reviews. Kontroller at køen kjører CI og at en ny commit fjerner godkjenning.
-- Følg API-kvoten for installasjonen før utvidelse. Det er én aktiv replika per rolle. Samtidige forespørsler til samme repo og mer enn ti aktive repoer gir kø. Klienten prøver kort på nytt bare ved eksplisitt avvisning før behandling. Ved tidsavbrudd, verifiser status i GitHub før en ny kjøring.
-
-### Drift og stans
-
-Jobbene identifiserer seg med [GitHub OIDC](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows) mot faste adresser. Tjenesten kontrollerer signatur, mottaker, repo-ID, kallende og delt arbeidsflyt, versjon og aktiv jobb. Bare kommentarjobben sender en rensket vurderingsfil. Appen bekrefter filens SHA-256 hos GitHub og leser resultatene fra GitHub Actions på nytt. Et [installasjonstoken](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-an-installation-access-token-for-a-github-app) avgrenses til ett repo og tilbakekalles etter bruk. Sperren mot gjenbruk ligger i minnet. Etter omstart gjelder fortsatt kontroll av aktiv jobb, kommentarens versjon og GitHubs regler.
-
-Ved feil, søk etter repo-ID og kjørings-ID i tjenestens logger. Kontroller jobb, utrullet versjon, tilgangsliste og appinstallasjon. Ved usikker automerge, kontroller alltid eksisterende godkjenninger og køplass.
-
-Ved stans, deaktiver automerge-workflowen først og fjern repoet fra appens installasjon og tilgangsliste. Kontroller aktive kjøringer, reviews og kø. Fjern så tilhørende Actions-variabel. Ved mistanke om nøkkellekkasje, suspender installasjonen og tilbakekall nøkkelen. Ved planlagt rotasjon, legg ny nøkkel i Nais, verifiser ny instans og fjern den gamle nøkkelen hos GitHub.
+Ved stans, deaktiver workflowen og fjern repoet fra installasjonen og tilgangslisten. Kontroller aktive jobber, reviews og kø. Ved mulig lekkasje, suspender installasjonen, tilbakekall nøkkelen og følg opp alle berørte repoer. Ved planlagt rotasjon, legg ny nøkkel i Nais, verifiser ny instans og fjern den gamle nøkkelen hos GitHub.

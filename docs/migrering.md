@@ -46,11 +46,15 @@ Overfør nødvendige tilpasninger til `.github/dependenator.json`. Ved endringer
 
 Kontroller at valideringen er aktiv i Actions etter merge. Skriv `/dependenator` på én åpen Dependabot-PR og bekreft at kommentaren gjelder riktig commit. Sjekk neste nattkjøring og kjør [automerge i lesemodus](automerge.md). Aktiver godkjenning først etter verifisering av app, miljø, påkrevde sjekker og merge-kø.
 
+**Gjenbruk av teamets app.** Behold eksisterende app og botnavn. Kontroller først at appen har tilgang til repoet. Følg [oppsettet for teamets app](automerge.md#bruk-teamets-app) med appens Client ID og slug i miljøet `dependenator-automerge`. Det gamle miljøet `dependabot-automerge` og hemmeligheten `AUTOMERGE_APP_PRIVATE_KEY` brukes ikke av Dependenator. GitHub lar deg ikke lese en lagret hemmelighet tilbake. Bruk sikker nøkkelforvaltning og koordiner rotasjon med appens eier. Ikke tilbakekall nøkler som andre repoer fortsatt bruker.
+
 Les tidligere rettelser på åpne utkast før du bestiller ny vurdering. Tidligere kommentarer og valideringer følger den gamle workflowen. Dependenator overtar dem ikke automatisk.
 
 **Tilbakerulling** krever at du stanser nye kjøringer, venter på aktive jobber og kontrollerer kø og godkjenninger. Tilbakefør installasjons-PR-en før du aktiverer gamle workflows igjen. Gå gjennom eksisterende rettelser separat.
 
 ## Oppgrader Dependenator
+
+Har dere en eldre pilot med to automerge-jobber og `DEPENDENATOR_AUTOMERGE`, må dere velge modus eksplisitt med `--automerge preview` på `plan` og `sync` under overgangen. Stans først eksisterende godkjenning. Fjern gamle variabler for kommentar og automerge etter oppgradering. Fullfør pågående valideringer først. Nye vurderinger bruker GitHub Actions. Se [valg av automerge](automerge.md) før dere aktiverer godkjenning igjen.
 
 Hent og kontroller den nye utgivelsen i nabomappen. Oppdater alle referanser i samme PR fra appens rot.
 

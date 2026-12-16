@@ -8,14 +8,14 @@ permissions: {}
 
 jobs:
   automerge:
-    # __LOCAL__
     permissions:
       actions: read
       checks: read
       contents: read
-      pull-requests: __ACCESS__
+      pull-requests: write
       statuses: read
     uses: navikt/dependenator/.github/workflows/automerge.yaml@<full commit SHA>
     with:
-      preview: __PREVIEW__
-    # __SECRET__
+      preview: false
+    secrets:
+      DEPENDENATOR_APP_PRIVATE_KEY: ${{ secrets.DEPENDENATOR_APP_PRIVATE_KEY }}

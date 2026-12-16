@@ -1,6 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, mkdirSync, writeFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -57,17 +58,28 @@ test('preview needs no key, writes, compiler or agent', t => {
   const result = f.run('init', settings, () => assert.fail('unexpected compile'))
   const w = yaml(readFileSync(f.file('workflows/dependenator-automerge.yaml'), 'utf8'))
   assert.ok(result.files.every(name => !name.includes('dependenator.md')))
-  assert.ok(w.jobs.automerge.with.preview)
-  assert.ok(Object.values(w.jobs.automerge.permissions).every(p => p === 'read'))
-  assert.equal(w.jobs.automerge.secrets, undefined)
-  assert.equal((w.on ?? w.true).schedule, undefined)
+  assert.deepEqual(Object.keys(w.on ?? w.true), ['workflow_dispatch'])
+  assert.deepEqual(w.concurrency, { group: 'dependenator-automerge-preview', 'cancel-in-progress': true })
+  assert.deepEqual(w.permissions, {})
+  assert.deepEqual(Object.keys(w.jobs), ['automerge'])
+  const job = w.jobs.automerge
+  assert.equal(job.uses, undefined, 'a nested write job fails permission checks even if it would be skipped')
+  assert.match(job.if, /github.event.repository.default_branch/)
+  assert.deepEqual(job.steps, [{ uses: 'navikt/dependenator/actions/automerge@' + ref, with: { preview: 'true' } }])
+  assert.deepEqual(job.permissions, { actions: 'read', checks: 'read', contents: 'read', 'pull-requests': 'read', statuses: 'read' })
+  assert.equal(job.environment, undefined)
+  assert.doesNotMatch(JSON.stringify(w), /secrets|PRIVATE_KEY|checkout@|id-token|:write/)
   assert.doesNotThrow(() => f.run('check'))
 })
 
 test('live mode passes only the environment key and the workflow checks its owner', () => {
   const w = yaml(render({ ...config, automerge: 'enabled' })['dependenator-automerge.yaml'])
+  assert.deepEqual(Object.keys(w.jobs), ['automerge'])
+  assert.equal(w.jobs.automerge.uses, 'navikt/dependenator/.github/workflows/automerge.yaml@' + ref)
+  assert.equal(w.jobs.automerge.if, undefined)
+  assert.equal(w.jobs.automerge.permissions['id-token'], undefined)
   assert.equal(w.jobs.automerge.with.preview, false)
-  assert.deepEqual(Object.keys(w.jobs.automerge.secrets), ['DEPENDENATOR_APP_PRIVATE_KEY'])
+  assert.deepEqual(w.jobs.automerge.secrets, { DEPENDENATOR_APP_PRIVATE_KEY: '${{ secrets.DEPENDENATOR_APP_PRIVATE_KEY }}' })
   const reusable = yaml(readFileSync('.github/workflows/automerge.yaml', 'utf8'))
   const call = (reusable.on ?? reusable.true).workflow_call
   assert.equal(call.secrets.DEPENDENATOR_APP_PRIVATE_KEY.required, false)
@@ -75,8 +87,60 @@ test('live mode passes only the environment key and the workflow checks its owne
   assert.deepEqual(Object.keys(call.inputs), ['preview'])
   assert.equal(reusable.jobs.preview.environment, undefined)
   assert.equal(reusable.jobs.automerge.environment.name, 'dependenator-automerge')
-  assert.equal(reusable.jobs.automerge.steps[0].with['app-slug'], '${{ vars.DEPENDENATOR_APP_SLUG }}')
+  assert.deepEqual(reusable.jobs.automerge.steps[0].with, {
+    preview: 'false', 'app-client-id': '${{ vars.DEPENDENATOR_APP_CLIENT_ID }}',
+    'app-slug': '${{ vars.DEPENDENATOR_APP_SLUG }}', 'app-private-key': '${{ secrets.DEPENDENATOR_APP_PRIVATE_KEY }}',
+  })
+  for (const job of Object.values(reusable.jobs)) {
+    for (const [scope, permission] of Object.entries(job.permissions)) {
+      assert.ok([permission, 'write'].includes(w.jobs.automerge.permissions[scope]), 'missing permission ' + scope)
+    }
+  }
   assert.doesNotMatch(JSON.stringify(reusable), /checkout@|secrets: inherit/)
+})
+
+test('central automerge uses one pinned OIDC job and no secrets, variables or local fallback', t => {
+  const f = fixture(t)
+  const file = 'workflows/dependenator-automerge.yaml'
+  const source = () => readFileSync(f.file(file), 'utf8')
+  const local = yaml(render({ ...config, automerge: 'enabled' })['dependenator-automerge.yaml'])
+  const noCompiler = () => assert.fail('unexpected compile')
+  f.run('init', { ref, profile: 'off', automerge: 'central' }, noCompiler)
+  const central = yaml(source())
+  assert.deepEqual(central.permissions, {})
+  assert.deepEqual(central.on ?? central.true, local.on ?? local.true)
+  assert.equal((central.on ?? central.true).schedule[0].timezone, 'Europe/Oslo')
+  assert.deepEqual(central.jobs, { automerge: {
+    uses: 'navikt/dependenator/.github/workflows/automerge-app.yaml@' + ref,
+    permissions: { 'id-token': 'write' },
+  } })
+  assert.deepEqual(f.run('sync', {}, noCompiler).files, [])
+  f.run('check')
+  f.run('sync', { automerge: 'preview' }, noCompiler)
+  assert.doesNotMatch(source(), /id-token|secrets|automerge-app|schedule:/)
+  f.run('sync', { automerge: 'enabled' }, noCompiler)
+  assert.deepEqual(yaml(source()), local)
+  f.run('sync', { automerge: 'central' }, noCompiler)
+  assert.deepEqual(yaml(source()), central)
+})
+
+test('an older caller that chose an app at runtime requires an explicit migration', t => {
+  const f = fixture(t)
+  f.run('init', { ref, profile: 'off', automerge: 'enabled' })
+  const file = 'workflows/dependenator-automerge.yaml'
+  const source = readFileSync(f.file(file), 'utf8')
+  const legacy = source.replace('  automerge:\n', "  automerge:\n    if: vars.DEPENDENATOR_AUTOMERGE == ''\n") +
+    "\n  automerge_app:\n    if: vars.DEPENDENATOR_AUTOMERGE == 'true'\n" +
+    '    permissions:\n      id-token: write\n    uses: navikt/dependenator/.github/workflows/automerge-app.yaml@' + ref + '\n'
+  writeFileSync(f.file(file), legacy)
+  writeFileSync(f.file('aw/dependenator.lock.json'), JSON.stringify({ [file]: createHash('sha256').update(legacy).digest('hex') }))
+  assert.match(f.run('plan').conflicts.join(' '), /--automerge/)
+  assert.throws(() => f.run('check'), /--automerge/)
+  assert.throws(() => f.run('sync', { ref: 'b'.repeat(40) }), /--automerge/)
+  assert.equal(readFileSync(f.file(file), 'utf8'), legacy)
+  f.run('sync', { automerge: 'central' })
+  assert.doesNotMatch(readFileSync(f.file(file), 'utf8'), /vars\.|secrets/)
+  f.run('check')
 })
 
 test('pnpm monorepo preserves the command, Java and opted-in settings', () => {
@@ -96,7 +160,7 @@ test('pnpm monorepo preserves the command, Java and opted-in settings', () => {
 test('no workflow injection or unbounded spend in generated settings', () => {
   for (const changes of [{ ref: 'main' }, { profile: 'pnpm' }, { profile: 'pnpm', command: '${{ github.token }}' },
     { java: '21\npermissions: write-all' }, { model: 'any' }, { mergePolicy: {} }, { credits: 301 }, { dailyCredits: 1001 }, { credits: -1 }, { dailyCredits: 0 }, { dailyCredits: 20 },
-    { allowNais: 'false' }, { nightly: 'true' }, { gradleDirectory: 'foo/../bad' }, { network: ['*'] }, { typo: true },
+    { allowNais: 'false' }, { nightly: 'true' }, { automerge: 'true' }, { gradleDirectory: 'foo/../bad' }, { network: ['*'] }, { typo: true },
     { network: ['invalid-.test'] }, { instructions: '{{#runtime-import ./example.md}}' },
     { profile: 'pnpm', command: 'pnpm test\u2028build' }, { instructions: '<full commit SHA>' }]) {
     assert.throws(() => render({ ...config, ...changes }))
@@ -264,10 +328,12 @@ test('rejects alternative workflow extensions and named or renamed automerge cal
   for (const caller of [
     '  - uses: navikt/automerge-dependabot@v1',
     '    uses: "navikt/teamesyfo-github-actions-workflows/.github/workflows/dependabot-automerge-v2.yaml@v2"',
-    '    uses: navikt/dependenator/.github/workflows/automerge.yaml@' + ref
+    '    uses: navikt/dependenator/.github/workflows/automerge.yaml@' + ref,
+    '    uses: navikt/dependenator/.github/workflows/automerge-app.yaml@' + ref
   ]) {
     writeFileSync(other, caller)
     assert.throws(() => f.run('init', live), /automerge/)
+    assert.throws(() => f.run('init', { ...live, automerge: 'central' }), /automerge/)
   }
   writeFileSync(other, '# uses: navikt/automerge-dependabot@v1')
   f.run('init', live)
@@ -307,6 +373,7 @@ test('direct migration preserves shared files and cannot run two live automerge 
   f.run('init', migration)
   assert.equal(readFileSync(oldMerge, 'utf8'), 'old')
   assert.throws(() => f.run('sync', { automerge: 'enabled' }), /automerge/)
+  assert.throws(() => f.run('sync', { automerge: 'central' }), /automerge/)
   rmSync(oldMerge)
   assert.equal(f.run('plan').notice, undefined)
   f.run('check')

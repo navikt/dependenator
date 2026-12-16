@@ -1,10 +1,7 @@
 import { sign } from 'node:crypto'
 
 const api = 'https://api.github.com'
-const grants = {
-  comments: { actions: 'read', pull_requests: 'read', issues: 'write' },
-  automerge: { actions: 'read', checks: 'read', statuses: 'read', contents: 'write', pull_requests: 'write' },
-}
+const needed = { actions: 'read', checks: 'read', statuses: 'read', contents: 'write', pull_requests: 'write' }
 
 function ensure(ok) {
   if (!ok) throw Error('GitHub bekreftet ikke app, installasjon eller jobb.')
@@ -42,9 +39,8 @@ function permissions(actual, required) {
 }
 
 export async function withInstallation(config, repository, perform, fetchImpl = fetch) {
-  const { appId, slug, botId, capability, policy } = config
+  const { appId, slug, botId, policy } = config
   const app = client(jwt(config), fetchImpl)
-  const needed = grants[capability]
   const info = await app('GET', '/app')
   ensure(String(info.id) === appId && info.slug === slug && String(info.owner?.id) === policy.ownerId)
   permissions(info.permissions, needed)
@@ -75,13 +71,12 @@ export async function withInstallation(config, repository, perform, fetchImpl = 
   }
 }
 
-export async function activeJob(request, repository, claims, capability) {
+export async function activeJob(request, repository, claims) {
   const root = '/repos/' + repository.name
   const path = root + '/actions/runs/' + claims.run_id
   const run = await request('GET', path)
-  const expected = capability === 'comments' ? 'dependency-validation.yaml' : 'dependenator-automerge.yaml'
   ensure(String(run.id) === claims.run_id && String(run.run_attempt) === claims.run_attempt &&
-    run.path === '.github/workflows/' + expected && run.status === 'in_progress' &&
+    run.path === '.github/workflows/dependenator-automerge.yaml' && run.status === 'in_progress' &&
     run.event === claims.event_name && run.head_sha === claims.sha && run.head_branch === repository.branch &&
     String(run.head_repository?.id) === repository.id)
   const jobs = await request('GET', path + '/jobs?filter=latest&per_page=100')
@@ -89,9 +84,6 @@ export async function activeJob(request, repository, claims, capability) {
   const current = jobs.jobs.filter(j => j.check_run_url === api + root + '/check-runs/' + claims.check_run_id)
   ensure(current.length === 1 && current[0].status === 'in_progress' && current[0].head_sha === claims.sha &&
     String(current[0].run_id) === claims.run_id && String(current[0].run_attempt) === claims.run_attempt)
-  if (capability === 'automerge') {
-    const branch = await request('GET', root + '/branches/' + encodeURIComponent(repository.branch))
-    ensure(branch.protected === true && branch.commit?.sha === claims.sha)
-  }
-  return { run, jobs: jobs.jobs }
+  const branch = await request('GET', root + '/branches/' + encodeURIComponent(repository.branch))
+  ensure(branch.protected === true && branch.commit?.sha === claims.sha)
 }

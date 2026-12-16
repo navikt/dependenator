@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { automerge } from './merge.mjs'
 
-const repository = { id: '123', name: 'navikt/demo', branch: 'main', automerge: true }
+const repository = { id: '123', name: 'navikt/demo', branch: 'main' }
 const slug = 'dep-merge'
 const head = 'a'.repeat(40)
 const previous = 'b'.repeat(40)
@@ -79,7 +79,7 @@ function fixture(overrides = {}) {
     }
     throw Error('Uventet kall')
   }
-  const run = (extra = {}) => automerge({ repository, slug, request, getTime: () => tuesday, ...extra })
+  const run = (extra = {}) => automerge({ repository, repositories: [repository], slug, request, getTime: () => tuesday, ...extra })
   return { run, calls, writes }
 }
 
@@ -95,8 +95,9 @@ test('Den delte policyen velger PR og gjentar kontrollene på serveren før godk
 
 test('Skal aldri vurdere repoer som ikke har meldt seg på automerge', async () => {
   const { run, calls } = fixture()
-  await assert.rejects(run({ repository: { ...repository, automerge: false } }))
-  await assert.rejects(run({ repository: { ...repository, name: 'outside/demo' } }))
+  await assert.rejects(run({ repositories: [] }))
+  const external = { ...repository, name: 'outside/demo' }
+  await assert.rejects(run({ repository: external, repositories: [external] }))
   assert.deepEqual(calls, [])
 })
 

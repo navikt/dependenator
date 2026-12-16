@@ -32,8 +32,6 @@ on:
   steps:
     - name: Velg Dependabot-PR
       id: select
-      env:
-        DEPENDENATOR_COMMENTS: ${{ vars.DEPENDENATOR_COMMENTS }}
       uses: navikt/dependenator/actions/automerge/selector@<full commit SHA>
       with:
         pr-number: ${{ github.event.inputs.pr-number }}
@@ -67,13 +65,6 @@ network:
     - defaults
     - github
     # __NETWORK__
-
-safe-outputs:
-  report-incomplete: false
-  add-comment:
-    target: ${{ github.event.inputs.pr-number }}
-    max: 1
-    staged: __STAGED__
 
 imports:
   - uses: navikt/dependenator/.github/workflows/shared/dependenator.md@<full commit SHA>

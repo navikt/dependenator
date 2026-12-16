@@ -17,7 +17,7 @@ on:
         type: string
         required: true
       comment-id:
-        description: Lokal kommentar-ID eller app for samlet publisering.
+        description: Kommentaren som skal få resultatet.
         type: string
         required: true
 
@@ -30,7 +30,6 @@ concurrency:
 
 jobs:
   validate:
-    name: validate
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     permissions:
       checks: read
@@ -46,23 +45,9 @@ jobs:
       profile: __PROFILE__
       # __INPUTS__
 
-  publish:
-    needs: validate
-    if: >-
-      always() && !cancelled() && vars.DEPENDENATOR_COMMENTS != '' &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    permissions:
-      actions: read # Bare den renskede vurderingen fra samme repo
-      id-token: write # Identifiser den delte jobben for tjenesten
-    uses: navikt/dependenator/.github/workflows/publish.yaml@<full commit SHA>
-
   report:
-    name: report
-    needs: [validate, publish]
-    if: >-
-      always() && !cancelled() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
-      ((vars.DEPENDENATOR_COMMENTS == '' && inputs.comment-id != 'app') ||
-      (vars.DEPENDENATOR_COMMENTS != '' && needs.publish.result == 'success' && needs.publish.outputs.published == 'true'))
+    needs: validate
+    if: always() && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -72,8 +57,6 @@ jobs:
       pull-requests: write
     steps:
       - uses: navikt/dependenator/actions/dependency-validation-report@<full commit SHA>
-        env:
-          DEPENDENATOR_COMMENTS: ${{ vars.DEPENDENATOR_COMMENTS }}
         with:
           pr-number: ${{ inputs.pr-number }}
           head-sha: ${{ inputs.head-sha }}

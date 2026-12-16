@@ -48,7 +48,7 @@ export function validate(config) {
   if (c.profile === 'off' && config.nightly === undefined) c.nightly = false
   if (typeof c.ref !== 'string' || !/^[0-9a-f]{40}$/.test(c.ref)) throw Error('Bruk full commit-SHA for Dependenator.')
   if (!profiles.includes(c.profile)) throw Error('Velg profil fra ' + profiles.join(', '))
-  if (!['off', 'preview', 'enabled'].includes(c.automerge)) throw Error('automerge må være off, preview eller enabled.')
+  if (!['off', 'preview', 'enabled', 'central'].includes(c.automerge)) throw Error('automerge må være off, preview, enabled eller central.')
   if (typeof c.nightly !== 'boolean' || typeof c.allowNais !== 'boolean') throw Error('nightly og allowNais må være true eller false.')
   if (c.profile === 'off' && (c.automerge === 'off' || c.nightly)) throw Error('Profilen off krever automerge og tillater ikke nattlig vurdering.')
   if (typeof c.java !== 'string' || !/^[1-9][0-9]$/.test(c.java)) throw Error('Oppgi Java-versjonen med to siffer som tekst.')
@@ -89,14 +89,14 @@ export function render(config) {
     if (/__[A-Z_]+__/.test(source)) throw Error('Ufullstendig mal for ' + name)
     files[name] = source.replaceAll(pin, c.ref)
   }
-  if (c.automerge !== 'off') {
-    const live = c.automerge === 'enabled'
-    emit('dependenator-automerge.yaml', text('dependenator-automerge.yaml')
-      .replace('    # __LOCAL__\n', live ? "    if: vars.DEPENDENATOR_AUTOMERGE == ''\n" : '')
-      .replace('  # __SCHEDULE__\n', live ? '  schedule:\n    - cron: "17,47 7-15 * * 1-5"\n      timezone: Europe/Oslo\n' : '')
-      .replace('__PREVIEW__', String(!live)).replace('__ACCESS__', live ? 'write' : 'read')
-      .replace('    # __SECRET__\n', live ? '    secrets:\n      DEPENDENATOR_APP_PRIVATE_KEY: ${{ secrets.DEPENDENATOR_APP_PRIVATE_KEY }}\n' : '') +
-      (live ? text('automerge-app-job.yaml') : ''))
+  // GitHub checks every job in a reusable workflow, including jobs skipped by if.
+  // The preview calls the read-only action directly and never requests write access.
+  if (c.automerge === 'preview') {
+    emit('dependenator-automerge.yaml', text('dependenator-automerge-preview.yaml'))
+  } else if (c.automerge !== 'off') {
+    const template = c.automerge === 'central' ? 'dependenator-automerge-central.yaml' : 'dependenator-automerge.yaml'
+    const schedule = '  schedule:\n    - cron: "17,47 7-15 * * 1-5"\n      timezone: Europe/Oslo\n'
+    emit('dependenator-automerge.yaml', text(template).replace('  # __SCHEDULE__\n', schedule))
   }
   if (c.profile === 'off') return files
 
@@ -106,7 +106,6 @@ export function render(config) {
   const network = [...new Set([...(packages ? ['node'] : []), ...(java ? ['java'] : []), ...c.network])]
   emit('dependenator.md', text('dependenator.md')
     .replace('  # __SCHEDULE__\n', c.nightly ? '  schedule:\n    - cron: "23 3,5 * * 1-5"\n      timezone: Europe/Oslo\n' : '')
-    .replace('__STAGED__', c.profile === 'manual' ? 'false' : "${{ vars.DEPENDENATOR_COMMENTS != '' }}")
     .replace('__QUEUE__', String(c.nightly))
     .replace('  # __PACKAGES__\n', packages ? '  packages: read\n' : '')
     .replace('# __RUNTIMES__\n', runtimes ? 'runtimes:\n' + runtimes : '')

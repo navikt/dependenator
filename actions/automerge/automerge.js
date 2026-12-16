@@ -652,18 +652,11 @@ const RED_CI_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure'])
 // the workflow for the oldest Dependabot PR that qualifies. A PR qualifies when
 // CI is red on its head, or when the automerge policy leaves the update for a
 // human. The newest Copilot review of the same update, if any, is context.
-async function selectDependenatorCandidate({
-  github, context, core, requested, instruction = '', defaultBranch, workflowFile, allowQueue = false,
-  wait = pause, now = new Date(), commentApp = process.env.DEPENDENATOR_COMMENTS,
-}) {
+async function selectDependenatorCandidate({ github, context, core, requested, instruction = '', defaultBranch, workflowFile, allowQueue = false, wait = pause, now = new Date() }) {
   const { owner, repo } = context.repo
   if (context.eventName === 'issue_comment') {
     await startDependenatorFromCommand({ github, context, core, defaultBranch, workflowFile })
     return
-  }
-  const publisher = commentApp?.match(/^([1-9][0-9]*):([1-9][0-9]*):([a-z0-9][a-z0-9-]{0,99})$/)
-  if (commentApp && (!publisher || !Number.isSafeInteger(Number(publisher[1])) || !Number.isSafeInteger(Number(publisher[2])))) {
-    return core.setFailed('Ugyldig DEPENDENATOR_COMMENTS. Forventet app-ID:bot-ID:slug.')
   }
   const fromSelector = context.eventName === 'schedule' || context.actor === GITHUB_ACTIONS_LOGIN
   if (!requested && (!allowQueue || !fromSelector || instruction)) {
@@ -681,12 +674,12 @@ async function selectDependenatorCandidate({
   if (!requested) {
     const open = (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', sort: 'created', direction: 'asc', per_page: 100 }))
       .filter((pull) => pull.user?.login === DEPENDABOT_LOGIN)
-    const resets = await maintainAnalysedPullRequests({ github, core, owner, repo, publisher, defaultBranch, pulls: open, wait, now })
+    const resets = await maintainAnalysedPullRequests({ github, core, owner, repo, defaultBranch, pulls: open, wait, now })
     if (resets.length > 0) core.setOutput('resets', JSON.stringify(resets))
     numbers = open.map((pull) => pull.number)
   }
   for (const number of numbers) {
-    const api = { github, owner, repo, publisher, pull_number: number }
+    const api = { github, owner, repo, pull_number: number }
     const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number })
     // A team member asked for this run with /dependenator, so the PR qualifies
     // even when the agent has handled it before.
@@ -804,46 +797,13 @@ function lastNonBlankLine(text) {
   return (text ?? '').split('\n').map((line) => line.trim()).filter(Boolean).at(-1)
 }
 
-// En App-kommentar beholder ID-en når en ny vurdering erstatter den gamle.
-// Bind vurdert head, overlevert head og rapport til samme, entydige versjon.
-function appAnalysis({ id, body, updated_at }) {
-  const lines = body.split('\n')
-  const status = lines[0].match(/^<!-- dependenator-status ([1-9][0-9]*) ([1-9][0-9]*) ([1-9][0-9]*) -->$/)
-  const sha = lastNonBlankLine(body)?.match(ANALYSED_HEAD)?.[1]
-  if (!status || !sha || !Number.isSafeInteger(id) || id <= 0 ||
-      !status.slice(1).every(value => Number.isSafeInteger(Number(value))) ||
-      validationHandoff(body)?.run !== status[1]) return null
-  const unique = prefix => lines.filter(line => line.startsWith(prefix)).length === 1
-  if (!unique('<!-- dependenator-status ') || !unique('<!-- dependenator-head ') ||
-      !unique('<!-- dependency-validation-result ') || !unique('<!-- /dependency-validation-result')) return null
-  const start = lines.indexOf('<!-- dependency-validation-result ' + status[2] + ' ' + status[3] + ' -->')
-  const end = lines.indexOf('<!-- /dependency-validation-result -->')
-  if (start <= lines.findIndex(line => VALIDATION_HANDOFF.test(line)) || end <= start + 1 ||
-      lines.some(line => line.startsWith('<!-- gh-aw-execution:'))) return null
-  return { id, body, sha, run: Number(status[1]), updatedAt: updated_at, result: lines.slice(start + 1, end) }
-}
-
-async function listAnalyses({ github, owner, repo, pull_number, publisher }) {
+// The comments from the workflow with a head marker on their last line, oldest first.
+async function listAnalyses({ github, owner, repo, pull_number }) {
   const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: pull_number, per_page: 100 })
-  const legacy = comments
-    .filter((comment) => comment.user?.login === GITHUB_ACTIONS_LOGIN && !comment.body?.startsWith('<!-- dependenator-status '))
+  return comments
+    .filter((comment) => comment.user?.login === GITHUB_ACTIONS_LOGIN)
     .map((comment) => ({ id: comment.id, body: comment.body ?? '', sha: lastNonBlankLine(comment.body)?.match(ANALYSED_HEAD)?.[1] }))
     .filter((analysis) => analysis.sha)
-  if (!publisher) return legacy
-
-  const [, appId, botId, slug] = publisher
-  const own = comments.filter(c => c.user?.login === slug + '[bot]' && c.user.id === Number(botId) &&
-    c.performed_via_github_app?.id === Number(appId) && c.body?.startsWith('<!-- dependenator-status '))
-  if (own.length === 0) return legacy
-  // Uklare data skal aldri føre til ny validering eller tilbakestilling fra et eldre resultat.
-  const current = own.length === 1 && appAnalysis(own[0])
-  if (!current) return []
-  for (const entry of legacy) {
-    const run = validationHandoff(entry.body)?.run ?? entry.body.match(/^<!-- dependenator-uten-analyse ([1-9][0-9]*) -->$/m)?.[1]
-    entry.run = Number.isSafeInteger(Number(run)) ? Number(run) : 0
-  }
-  // Behold opprinnelig rekkefølge for gamle kommentarer uten kjørings-ID.
-  return [...legacy, current].sort((a, b) => a.run - b.run)
 }
 
 async function latestAnalysis(api) {
@@ -948,10 +908,10 @@ async function readWithMergeability({ github, owner, repo, pull_number }, wait) 
 // without a new analysis. A failure on one PR is a warning, so it does not stop
 // the selection. Returns the PRs that the job reset_conflicts should set back
 // to Dependabot's commit, because the selector has no write access to code.
-async function maintainAnalysedPullRequests({ github, core, owner, repo, publisher, defaultBranch, pulls, wait, now = new Date() }) {
+async function maintainAnalysedPullRequests({ github, core, owner, repo, defaultBranch, pulls, wait, now = new Date() }) {
   const resets = []
   for (const listed of pulls.filter(hasDependenatorLabel)) {
-    const api = { github, owner, repo, publisher, pull_number: listed.number }
+    const api = { github, owner, repo, pull_number: listed.number }
     try {
       const pull = await readWithMergeability(api, wait)
       if (dependenatorPullRequestProblem(pull, defaultBranch, { allowDraft: true })) continue
@@ -960,7 +920,7 @@ async function maintainAnalysedPullRequests({ github, core, owner, repo, publish
         if (reset && resets.length < MAX_RESETS) resets.push(reset)
       } else if (pull.draft) {
         if (pull.mergeable === true) await remindAfterReset({ api, core, pull, now, defaultBranch, conflict: false })
-        await validateAgain({ api, core, pull, defaultBranch, now })
+        await validateAgain({ api, core, pull, defaultBranch })
       }
     } catch (error) {
       core.warning(`PR #${listed.number}: ${error.message}`)
@@ -1059,22 +1019,15 @@ async function remindAfterReset({ api, core, pull, now, defaultBranch, conflict 
 // An assessment that the validation could not confirm because CI was red or
 // still running stays a draft. When every check on the same head has turned
 // green since, the validation runs once more. The report decides as before.
-async function validateAgain({ api, core, pull, defaultBranch, now }) {
+async function validateAgain({ api, core, pull, defaultBranch }) {
   const { github, owner, repo, pull_number } = api
   const analysis = await latestAnalysis(api)
   const handoff = analysis && validationHandoff(analysis.body)
   if (!handoff || handoff.head !== pull.head.sha || handoff.verdict !== 'ready') return
-  const lines = analysis.result ?? analysis.body.split('\n')
-  if (!analysis.result && !lines.some((line) => line.startsWith('<!-- dependency-validation-result '))) return
-  const checkLines = lines.filter((line) => line.startsWith('- Kontroll av publiserte GitHub-sjekker og statuser: '))
-  if (!checkLines.length || (analysis.result && checkLines.length !== 1) || checkLines[0].endsWith(': bestått')) return
-  if (api.publisher) {
-    // Ved overgang fra Actions eller utløpt lagringstid må vurderingen lages på nytt.
-    const age = analysis.updatedAt == null ? 0 : now - Date.parse(analysis.updatedAt)
-    if (!analysis.result || !Number.isFinite(age) || age >= 29 * 24 * 60 * 60 * 1000) {
-      return core.info('PR #' + pull_number + ': Mangler et ferskt vurderingsgrunnlag for appen. Start en ny vurdering med /dependenator.')
-    }
-  }
+  const lines = analysis.body.split('\n')
+  if (!lines.some((line) => line.startsWith('<!-- dependency-validation-result '))) return
+  const checksLine = lines.find((line) => line.startsWith('- Kontroll av publiserte GitHub-sjekker og statuser: '))
+  if (!checksLine || checksLine.endsWith(': bestått')) return
   const checks = await readChecks({ api, headSha: pull.head.sha })
   if (summarizeChecks(checks).state !== 'success') return
   const { checkRuns: runs, combinedStatus: combined } = checks

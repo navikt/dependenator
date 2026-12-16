@@ -8,7 +8,7 @@ const issuer = 'https://token.actions.githubusercontent.com'
 const now = 1_800_000_000
 const release = 'a'.repeat(40)
 const commit = 'b'.repeat(40)
-const repo = { id: '456', name: 'navikt/test', branch: 'main', comments: true, automerge: true }
+const repo = { id: '456', name: 'navikt/test', branch: 'main' }
 const policy = { ownerId: '123', repositories: [repo], releases: [release] }
 const claims = {
   iss: issuer, aud: audience, sub: 'repo:navikt/test:ref:refs/heads/main', jti: 'test-run',
@@ -17,15 +17,12 @@ const claims = {
   event_name: 'workflow_dispatch', run_attempt: '1', run_id: '23', check_run_id: '42',
   ref: 'refs/heads/main', ref_type: 'branch', runner_environment: 'github-hosted',
   sha: commit, workflow_sha: commit, job_workflow_sha: release,
-  workflow_ref: 'navikt/test/.github/workflows/dependency-validation.yaml@refs/heads/main',
-  job_workflow_ref: 'navikt/dependenator/.github/workflows/publish.yaml@' + release,
-}
-const merge = {
-  ...claims, event_name: 'schedule', environment: 'dependenator-automerge',
+  environment: 'dependenator-automerge',
   workflow_ref: 'navikt/test/.github/workflows/dependenator-automerge.yaml@refs/heads/main',
   job_workflow_ref: 'navikt/dependenator/.github/workflows/automerge-app.yaml@' + release,
 }
 
+const scheduled = { ...claims, event_name: 'schedule' }
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const jwk = { ...publicKey.export({ format: 'jwk' }), kid: 'first', alg: 'RS256', use: 'sig' }
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url')
@@ -56,18 +53,17 @@ function fixture(load = () => [jwk]) {
 test('verifiserer signert jobb, støtter nye sub-formater og bevarer numeriske ID-er som tekst', async () => {
   const { verify } = fixture()
   assert.deepEqual(await verify(signed()), claims)
-  const second = await verify(signed({ sub: 'repo:navikt@123/test@456:ref:refs/heads/main', run_attempt: 2, check_run_id: 42 }))
+  const second = await verify(signed({ sub: 'repo:navikt@123/test@456:ref:refs/heads/main', run_attempt: 1, check_run_id: 42 }))
   assert.equal(second.check_run_id, '42')
-  assert.equal(authorize(second, policy, 'comments'), repo)
-  assert.equal(authorize(await verify(signed(merge)), policy, 'automerge'), repo)
-  assert.equal(authorize({ ...merge, event_name: 'workflow_dispatch' }, policy, 'automerge'), repo)
+  assert.equal(authorize(second, policy), repo)
+  assert.equal(authorize(await verify(signed(scheduled)), policy), repo)
 })
 
 test('avviser endret signatur, ugyldig format og alternative nøkkelkilder', async () => {
   const { verify } = fixture()
   const token = signed()
   const [header, , signature] = token.split('.')
-  const changed = header + '.' + encode(merge) + '.' + signature
+  const changed = header + '.' + encode(scheduled) + '.' + signature
   for (const input of [changed, null, 'a'.repeat(17000), token + '.', token + '=', 'bad.bad.bad',
     signed({}, { alg: 'PS256' }), signed({}, { crit: ['custom'] }), signed({}, { jwk }),
     signed({}, { jku: 'https://example.org' }), signed({}, { kid: 'other' })]) {
@@ -126,24 +122,19 @@ test('avviser tvetydige nøkler, nettfeil og utløpt nøkkelcache', async () => 
 test('krever innmeldt repo, riktig kilde og godkjent workflow på samme SHA', () => {
   for (const change of [
     { repository: 'navikt/other' }, { repository_id: '999' }, { repository_owner: 'other' },
-    { repository_owner_id: '999' }, { event_name: 'schedule' }, { event_name: 'pull_request' },
+    { repository_owner_id: '999' }, { event_name: 'push' }, { event_name: 'pull_request' },
     { ref: 'refs/heads/dev' }, { ref_type: 'tag' }, { runner_environment: 'self-hosted' },
-    { workflow_sha: release }, { sha: 'bad', workflow_sha: 'bad' }, { workflow_ref: merge.workflow_ref },
-    { job_workflow_ref: merge.job_workflow_ref }, { job_workflow_sha: commit },
+    { workflow_sha: release }, { sha: 'bad', workflow_sha: 'bad' }, { workflow_ref: claims.workflow_ref.replace('dependenator-automerge.yaml', 'other.yaml') },
+    { job_workflow_ref: claims.job_workflow_ref.replace('navikt/', 'other/') }, { job_workflow_sha: commit },
     { job_workflow_ref: claims.job_workflow_ref.replace(release, 'refs/heads/main') },
     { job_workflow_ref: claims.job_workflow_ref.replace(release, commit), job_workflow_sha: commit },
-  ]) assert.throws(() => authorize({ ...claims, ...change }, policy, 'comments'))
-  assert.throws(() => authorize(claims, { ...policy, repositories: [] }, 'comments'))
-  assert.throws(() => authorize(claims, policy, 'automerge'))
-  assert.throws(() => authorize(merge, policy, 'comments'))
-  assert.throws(() => authorize(claims, policy, 'other'))
+  ]) assert.throws(() => authorize({ ...claims, ...change }, policy))
+  assert.throws(() => authorize(claims, { ...policy, repositories: [] }))
 })
 
-test('automerge må være aktivert i eget miljø og kan ikke kjøres om igjen', () => {
-  const restricted = { ...policy, repositories: [{ ...repo, automerge: false }] }
-  assert.throws(() => authorize(merge, restricted, 'automerge'))
-  for (const change of [{ environment: undefined }, { run_attempt: '2' }, { event_name: 'issue_comment' },
-    { job_workflow_ref: merge.job_workflow_ref.replace('automerge-app.yaml', 'automerge.yaml') }]) {
-    assert.throws(() => authorize({ ...merge, ...change }, policy, 'automerge'))
+test('automerge krever eget miljø og kan ikke kjøres om igjen', () => {
+  for (const change of [{ environment: undefined }, { environment: 'other' }, { run_attempt: '2' }, { event_name: 'issue_comment' },
+    { job_workflow_ref: claims.job_workflow_ref.replace('automerge-app.yaml', 'automerge.yaml') }]) {
+    assert.throws(() => authorize({ ...claims, ...change }, policy))
   }
 })
