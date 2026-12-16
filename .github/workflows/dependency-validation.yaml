@@ -52,19 +52,17 @@ jobs:
       checks: read # Les sjekker på den valgte commiten
     outputs:
       head: ${{ steps.select.outputs.head }}
+      branch: ${{ steps.select.outputs.branch }}
       base: ${{ steps.select.outputs.base }}
       languages: ${{ steps.select.outputs.languages }}
       native: ${{ steps.select.outputs.native }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          sparse-checkout: .github/scripts/dependency-validation
-          persist-credentials: false
+      - id: tools
+        uses: $/actions/validation-tools
       - name: Validér PR og velg analyse
         id: select
         env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
           GH_TOKEN: ${{ github.token }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           NUMBER: ${{ inputs.pr-number }}
@@ -81,6 +79,8 @@ jobs:
             .state == "open" and .user.login == "dependabot[bot]" and .base.ref == $branch and
             .head.repo.full_name == $repo and (.head.ref | startswith("dependabot/")) and .head.sha == $sha
           ' <<< "$pr" >/dev/null
+          branch=$(jq -er .head.ref <<< "$pr")
+          git check-ref-format "refs/heads/$branch"
           tip=$(jq -r .base.sha <<< "$pr")
           [[ "$tip" =~ ^[0-9a-f]{40}$ ]]
           base=$(gh api "repos/$GITHUB_REPOSITORY/compare/$tip...$HEAD_SHA?per_page=1" --jq .merge_base_commit.sha)
@@ -103,11 +103,12 @@ jobs:
             echo "::error::command gjelder bare profilen pnpm."
             exit 1
           fi
-          native=$(bash .github/scripts/dependency-validation/code-scanning.sh)
+          native=$(bash "$SCRIPTS/code-scanning.sh")
           {
             echo "native=$native"
             echo "base=$base"
             echo "head=$HEAD_SHA"
+            echo "branch=$branch"
             echo "languages=$languages"
           } >> "$GITHUB_OUTPUT"
 
@@ -123,24 +124,28 @@ jobs:
       build: ${{ steps.build.outcome }}
       smoke: ${{ steps.smoke.outcome }}
     steps:
+      - id: tools
+        uses: $/actions/validation-tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          sparse-checkout: |
-            .github/scripts/dependency-validation
-            actions/automerge/selector
-          path: workflow
-          persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.select.outputs.base }}
           fetch-depth: 0
           path: project
           persist-credentials: false
+      - name: Bekreft PR-gren og felles stamfar
+        working-directory: project
+        env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_REF: ${{ needs.select.outputs.branch }}
+          HEAD_SHA: ${{ needs.select.outputs.head }}
+          BASE_SHA: ${{ needs.select.outputs.base }}
+          REVISION: base
+        run: bash "$SCRIPTS/select-revision.sh" "$REVISION"
       - if: startsWith(inputs.profile, 'next') || inputs.profile == 'pnpm'
         id: node_version
-        run: node workflow/actions/automerge/selector/node-version.js project >> "$GITHUB_OUTPUT"
+        env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
+        run: node "$SCRIPTS/../../../actions/automerge/selector/node-version.js" project >> "$GITHUB_OUTPUT"
       - if: startsWith(inputs.profile, 'next') || inputs.profile == 'pnpm'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -155,15 +160,17 @@ jobs:
         if: startsWith(inputs.profile, 'next') || inputs.profile == 'pnpm'
         working-directory: project
         env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
           HEAD_SHA: ${{ needs.select.outputs.head }}
-        run: bash ../workflow/.github/scripts/dependency-validation/install-pnpm.sh
+        run: bash "$SCRIPTS/install-pnpm.sh"
       - name: Hent de låste GitHub-pakkene til pnpm-lageret
         if: startsWith(inputs.profile, 'next') || inputs.profile == 'pnpm'
         working-directory: ${{ runner.temp }}/validation-packages
         env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
           NPM_AUTH_TOKEN: ${{ github.token }}
           pnpm_config_cache_dir: ${{ runner.temp }}/validation-package-cache
-        run: bash "$GITHUB_WORKSPACE/workflow/.github/scripts/dependency-validation/prefetch-pnpm.sh"
+        run: bash "$SCRIPTS/prefetch-pnpm.sh"
       - if: startsWith(inputs.profile, 'gradle') || inputs.gradle-directory != ''
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -173,6 +180,7 @@ jobs:
         id: build
         working-directory: project
         env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
           HEAD_SHA: ${{ needs.select.outputs.head }}
           BASE_SHA: ${{ needs.select.outputs.base }}
           PROFILE: ${{ inputs.profile }}
@@ -188,12 +196,12 @@ jobs:
           test "$(git rev-parse HEAD)" = "$HEAD_SHA"
           case "$PROFILE" in
             next|next-demo)
-              node ../workflow/.github/scripts/dependency-validation/frozen-pnpm.cjs
+              node "$SCRIPTS/frozen-pnpm.cjs"
               if [ "$PROFILE" = next ]; then cp nais/envs/.env.dev .env.production; fi
               pnpm exec next typegen
               pnpm exec tsc --noEmit
               if [ "$PROFILE" = next-demo ]; then
-                bash ../workflow/.github/scripts/dependency-validation/lint-demo.sh
+                bash "$SCRIPTS/lint-demo.sh"
               else
                 pnpm run lint
                 pnpm exec vitest run
@@ -201,7 +209,7 @@ jobs:
               pnpm run build
               ;;
             pnpm)
-              node ../workflow/.github/scripts/dependency-validation/frozen-pnpm.cjs
+              node "$SCRIPTS/frozen-pnpm.cjs"
               bash -euo pipefail -c "$COMMAND"
               ;;
             gradle) (cd "$GRADLE_DIRECTORY" && ./gradlew build --no-daemon) ;;
@@ -212,7 +220,9 @@ jobs:
         id: smoke
         if: inputs.profile == 'next-demo'
         working-directory: project
-        run: bash ../workflow/.github/scripts/dependency-validation/smoke-demo.sh
+        env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
+        run: bash "$SCRIPTS/smoke-demo.sh"
 
   scan:
     name: Sammenlign CodeQL
@@ -229,19 +239,27 @@ jobs:
         revision: [base, head]
         language: ${{ fromJSON(needs.select.outputs.languages) }}
     steps:
-      # CodeQL trekker ut koden fra arbeidskatalogen til analyze-steget, som er
-      # workspace-roten. Prosjektet må derfor ligge der, og valideringsskriptene
-      # hentes først etter analysen.
+      - id: tools
+        uses: $/actions/validation-tools
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ matrix.revision == 'base' && needs.select.outputs.base || needs.select.outputs.head }}
+          fetch-depth: 0
           persist-credentials: false
+      - name: Bekreft PR-gren og felles stamfar
+        env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          HEAD_REF: ${{ needs.select.outputs.branch }}
+          HEAD_SHA: ${{ needs.select.outputs.head }}
+          BASE_SHA: ${{ needs.select.outputs.base }}
+          REVISION: ${{ matrix.revision }}
+        run: bash "$SCRIPTS/select-revision.sh" "$REVISION"
       - if: matrix.language == 'java-kotlin'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: ${{ inputs.java-version }}
-      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.language == 'java-kotlin' && 'manual' || 'none' }}
@@ -255,7 +273,7 @@ jobs:
         env:
           JAVA_OPTS: "-Xmx2g -XX:MaxMetaspaceSize=1g"
         run: ./gradlew testClasses --no-build-cache --no-daemon
-      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           upload: never
           upload-database: false
@@ -264,21 +282,15 @@ jobs:
         env:
           TARGET: ${{ matrix.revision == 'base' && needs.select.outputs.base || needs.select.outputs.head }}
         run: test "$(git rev-parse HEAD)" = "$TARGET"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          sparse-checkout: .github/scripts/dependency-validation
-          path: .dependency-validation
-          persist-credentials: false
       - name: Lag sammenligningsgrunnlag
         env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
           REVISION: ${{ matrix.revision }}
           LANGUAGE: ${{ matrix.language }}
           TARGET: ${{ matrix.revision == 'base' && needs.select.outputs.base || needs.select.outputs.head }}
         run: |
           set -euo pipefail
-          python3 -I .dependency-validation/.github/scripts/dependency-validation/findings.py summarize "$RUNNER_TEMP/analysis" > "$RUNNER_TEMP/dependency-scan-$REVISION-$LANGUAGE.json"
+          python3 -I "$SCRIPTS/findings.py" summarize "$RUNNER_TEMP/analysis" > "$RUNNER_TEMP/dependency-scan-$REVISION-$LANGUAGE.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dependency-scan-${{ matrix.revision }}-${{ matrix.language }}.json
@@ -307,12 +319,8 @@ jobs:
       smoke: ${{ steps.results.outputs.smoke }}
       checks: ${{ steps.external.outcome }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          sparse-checkout: .github/scripts/dependency-validation
-          persist-credentials: false
+      - id: tools
+        uses: $/actions/validation-tools
       - name: Samle bygg og røykprøve
         id: results
         env:
@@ -336,6 +344,7 @@ jobs:
       - name: Kontroller CodeQL-resultat og åpne varsler på PR-en
         id: scanning
         env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ needs.select.outputs.head }}
           NUMBER: ${{ inputs.pr-number }}
@@ -346,7 +355,7 @@ jobs:
         run: |
           set -euo pipefail
           for _ in {1..20}; do
-            native=$(bash .github/scripts/dependency-validation/code-scanning.sh)
+            native=$(bash "$SCRIPTS/code-scanning.sh")
             if [ "$native" != pending ]; then break; fi
             sleep 10
           done
@@ -357,9 +366,9 @@ jobs:
           esac
           if [ "$INITIAL" = absent ]; then
             test "$LOCAL" = success
-            env -u GH_TOKEN python3 -I .github/scripts/dependency-validation/findings.py compare "$RUNNER_TEMP/reports" "$LANGUAGES"
+            env -u GH_TOKEN python3 -I "$SCRIPTS/findings.py" compare "$RUNNER_TEMP/reports" "$LANGUAGES"
           fi
-          node .github/scripts/dependency-validation/open-alerts.cjs "$native"
+          node "$SCRIPTS/open-alerts.cjs" "$native"
       - name: Kontroller publiserte sjekker og statuser på PR-committen
         id: external
         if: always()

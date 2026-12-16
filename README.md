@@ -8,6 +8,8 @@ Dependenator gjør Dependabot-PR-er klare til gjennomgang. Du får én kommentar
 
 ## Kom i gang
 
+Bruker dere eSyfos workflows for Dependabot i dag? Følg [direkte overgang](docs/migrering.md#direkte-overgang-fra-esyfo).
+
 Bruk Node.js 24 eller nyere, GitHub CLI og [gh-aw](https://github.github.com/gh-aw/setup/cli/) (testet med 1.2.2). Repoet trenger Dependabot, GitHub Actions og tilgang til GitHub Copilot for agentiske workflows. Les [sikkerhetskravene](docs/sikkerhet.md) og klon en gjennomgått versjon av [navikt/dependenator](https://github.com/navikt/dependenator) ved siden av appen. Kjør fra appens rot.
 
 ```sh

@@ -186,10 +186,14 @@ export function install({ root, mode, settings = {}, approve = false, compiler =
   }
   const hasWorkflow = name => ['yaml', 'yml'].some(ext => readFile('workflows/' + name + '.' + ext) !== null)
   if (config.profile !== 'off' && (hasWorkflow('dependabot-copilot-fix.lock') || readFile('workflows/dependabot-copilot-fix.md') !== null)) {
-    collision('Fjern den gamle planlagte workflowen i samme endring. Se docs/migrering.md.')
+    collision('Ta vare på gammel byggeprofil og lokale tilpasninger. Fjern den gamle vurderingen og valideringen i samme PR. Se docs/migrering.md.')
   }
-  if (config.automerge === 'enabled' && existingAutomerge(root)) {
-    collision('Fant en eksisterende automerge-workflow. Behold preview til den er erstattet.')
+  if ((mode === 'plan' || config.automerge === 'enabled') && existingAutomerge(root)) {
+    if (config.automerge === 'enabled') {
+      collision('Fant en eksisterende automerge-workflow. Behold preview til den er erstattet.')
+    } else if (mode === 'plan') {
+      descriptions.notice = 'Fant en eksisterende automerge-workflow. Ved direkte overgang må du stanse den og fjerne kalleren i samme PR. Se docs/migrering.md.'
+    }
   }
   for (const name of Object.keys(files).filter(file => file.endsWith('.yaml') || file.endsWith('.yml'))) {
     const alternate = name.endsWith('.yaml') ? name.slice(0, -5) + '.yml' : name.slice(0, -4) + '.yaml'

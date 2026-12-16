@@ -1,0 +1,16 @@
+name: Dependenator validation tools
+description: Locate scripts from the same commit as the reusable workflow, outside the application checkout.
+outputs:
+  scripts:
+    description: Absolute path to the validation scripts.
+    value: ${{ steps.locate.outputs.scripts }}
+runs:
+  using: composite
+  steps:
+    - id: locate
+      shell: bash
+      run: |
+        set -euo pipefail
+        scripts=$(cd "$GITHUB_ACTION_PATH/../../.github/scripts/dependency-validation" && pwd -P)
+        test -f "$scripts/select-revision.sh"
+        echo "scripts=$scripts" >> "$GITHUB_OUTPUT"
