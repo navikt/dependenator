@@ -74,7 +74,7 @@ function isSelf(name) {
 // automerge only when every dependency in the update is a patch or a minor
 // update, or a GitHub action that moves to a new commit. Dependabot gives no
 // update type for an action pinned to a commit without a version comment.
-// Everything else, also any other missing update type, needs a review. An
+// Other missing types need review unless updatePolicy proves a dev patch. An
 // update of this repository always needs a review, because the pin decides
 // which code runs with the App key.
 function classifyUpdate(dependencies, ecosystem) {
@@ -103,9 +103,8 @@ function classifyUpdate(dependencies, ecosystem) {
 
 // Check both names of a rename, regardless of the branch naming convention.
 // A partial diff or mixed Actions update cannot establish which code will run.
-async function dependabotEcosystem({ github, owner, repo, pull_number }, pull) {
+function dependabotEcosystem(pull, files) {
   const ecosystem = pull.head.ref.split('/')[1]
-  const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number, per_page: 100 })
   if (!files.length || files.length >= MAX_LISTED_FILES ||
       (pull.changed_files !== undefined && pull.changed_files !== files.length)) return 'unconfirmed_files'
   const paths = files.flatMap((file) => [file.filename, file.previous_filename ?? file.filename])
@@ -113,6 +112,70 @@ async function dependabotEcosystem({ github, owner, repo, pull_number }, pull) {
   if (paths.some((path) => /^\.github\/workflows\/[^/]+\.lock\.ya?ml$/.test(path))) return 'compiled_workflow'
   if (ecosystem === 'github_actions') return paths.every(isActionFile) ? ecosystem : 'unconfirmed_files'
   return paths.some(isActionFile) ? 'unconfirmed_files' : ecosystem
+}
+
+// Dependabot sometimes omits update-type on a security update. Infer only a
+// single, exact devDependency patch from blobs on the verified commit and its
+// parent. Never use the PR title, an abbreviated patch or a moving branch.
+const PIN = /^[1-9]\d{0,7}\.(?:0|[1-9]\d{0,7})\.(?:0|[1-9]\d{0,7})$/
+function exactDevPatch(before, after, { name, version }) {
+  if (!/^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name) || !PIN.test(version)) return false
+  const old = JSON.parse(before)
+  const next = JSON.parse(after)
+  const prev = old?.devDependencies?.[name]
+  if (typeof prev !== 'string' || !PIN.test(prev) || next?.devDependencies?.[name] !== version) return false
+  const [major, minor, patch] = prev.split('.')
+  const [a, b, c] = version.split('.')
+  if (major !== a || minor !== b || Number(c) <= Number(patch)) return false
+  // Reject ambiguous keys, escaped spellings and any other byte change.
+  const key = JSON.stringify(name)
+  const prefix = before.split(key)
+  if (prefix.length !== 2 || before.includes('\\') || before.split('"devDependencies"').length !== 2) return false
+  const value = prefix[1].match(/^\s*:\s*("[0-9.]+")/)
+  if (value?.[1] !== JSON.stringify(prev)) return false
+  return before.replace(key + value[0], key + value[0].replace(value[1], JSON.stringify(version))) === after
+}
+
+async function confirmedDevPatch({ github, owner, repo }, head, pull, dependency, listed) {
+  const parent = head.parents?.[0]?.sha
+  if (head.parents?.length !== 1 || !COMMIT_SHA.test(parent) || pull.changed_files !== 1 ||
+      !github.rest.repos.getContent || !github.rest.repos.getCommit) return false
+  try {
+    const { data } = await github.rest.repos.getCommit({ owner, repo, ref: head.sha })
+    const file = data.files?.[0]
+    if (data.sha !== head.sha || data.parents?.length !== 1 || data.parents[0].sha !== parent ||
+        data.files?.length !== 1 || file.filename !== listed.filename || file.sha !== listed.sha || file.status !== 'modified' ||
+        file.previous_filename || file.additions !== 1 || file.deletions !== 1 ||
+        !COMMIT_SHA.test(file.sha) || !/^(?:[a-zA-Z0-9_@-][a-zA-Z0-9._@-]*\/)*package\.json$/.test(file.filename)) return false
+    const read = async ref => {
+      const { data: blob } = await github.rest.repos.getContent({ owner, repo, ref, path: file.filename })
+      if (blob.type !== 'file' || blob.path !== file.filename || blob.encoding !== 'base64' ||
+          !Number.isSafeInteger(blob.size) || blob.size > 256 * 1024 || typeof blob.content !== 'string' ||
+          (ref === head.sha && blob.sha !== file.sha)) throw Error('Unexpected manifest')
+      const bytes = Buffer.from(blob.content, 'base64')
+      if (bytes.length !== blob.size) throw Error('Incomplete manifest')
+      return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
+    }
+    const [before, after] = await Promise.all([read(parent), read(head.sha)])
+    return exactDevPatch(before, after, dependency)
+  } catch {
+    return false
+  }
+}
+
+async function updatePolicy(api, pull, head) {
+  const message = head.commit.message
+  const dependencies = parseUpdatedDependencies(message)
+  const { github, owner, repo, pull_number } = api
+  const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number, per_page: 100 })
+  const ecosystem = dependabotEcosystem(pull, files)
+  const policy = classifyUpdate(dependencies, ecosystem)
+  if (policy.automerge || ecosystem !== 'npm_and_yarn' || dependencies?.length !== 1 ||
+      Object.hasOwn(dependencies[0], 'updateType') || isSelf(dependencies[0].name)) return policy
+  const metadata = message.slice(message.lastIndexOf(METADATA_START) + METADATA_START.length).split(METADATA_END)[0]
+  if (!/^  dependency-type: direct:development$/m.test(metadata) || metadata.split('\n').length !== 3) return policy
+  if (!await confirmedDevPatch(api, head, pull, dependencies[0], files[0])) return policy
+  return { automerge: true, reason: 'one exact npm development patch verified against both manifests' }
 }
 
 function isActionFile(path) {
@@ -325,8 +388,7 @@ async function checkMergeGates({ api, core, approver, expectedHeadSha, windowOpe
   const commits = await github.paginate(github.rest.pulls.listCommits, { owner, repo, pull_number, per_page: 100 })
   const provenance = checkProvenance({ headSha, commits })
   if (!provenance.ok) return provenance
-  const dependencies = parseUpdatedDependencies(commits[0].commit.message)
-  const policy = classifyUpdate(dependencies, await dependabotEcosystem(api, pull))
+  const policy = await updatePolicy(api, pull, commits[0])
   if (!policy.automerge) return blocked(policy.reason)
   const checks = summarizeChecks(await readChecks({ api, headSha }))
   if (checks.state !== 'success') return blocked(checks.reason)
@@ -697,11 +759,12 @@ async function getCommitIfExists({ github, owner, repo }, ref) {
 // characters that Dependabot uses in branch names are allowed.
 const DEPENDABOT_BRANCH = /^dependabot\/[A-Za-z0-9._/@+-]+$/
 const DEPENDENATOR_LABEL = 'dependenator'
+const RED_TRIGGER = 'CI feilet på head-commiten'
 const RED_CI_CONCLUSIONS = new Set(['failure', 'timed_out', 'startup_failure'])
 
 // Runs before Dependenator spends AI credits. With a PR number it
 // checks that PR and sets the outputs that the agent uses. Without one it starts
-// the workflow for the oldest Dependabot PR that qualifies. A PR qualifies when
+// one workflow, oldest first within each priority. A PR qualifies when
 // CI is red on its head, or when the automerge policy leaves the update for a
 // human. The newest Copilot review of the same update, if any, is context.
 async function selectDependenatorCandidate({ github, context, core, requested, instruction = '', defaultBranch, workflowFile, allowQueue = false, wait = pause, now = new Date() }) {
@@ -736,6 +799,7 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
     if (resets.length > 0) core.setOutput('resets', JSON.stringify(resets))
     numbers = open.map((pull) => pull.number)
   }
+  let selected
   for (const number of numbers) {
     const api = { github, owner, repo, pull_number: number }
     const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number })
@@ -749,15 +813,13 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
       continue
     }
     if (!requested) {
-      core.info(`PR #${number} kvalifiserer (${trigger}; ${detail}). Starter workflowen for den.`)
-      await github.rest.actions.createWorkflowDispatch({
-        owner,
-        repo,
-        workflow_id: workflowFile,
-        ref: defaultBranch,
-        inputs: { 'pr-number': String(number) },
-      })
-      return
+      // Hints affect queue order only. They never grant approval or bypass CI.
+      const security = pull.labels?.some(label => /^(?:security|security[- ]update|sikkerhet)$/i.test(label.name)) ||
+        pull.body?.includes('You can disable automated security fix PRs for this repo')
+      const rank = security ? 0 : trigger === RED_TRIGGER || previousFix ? 1 : 2
+      if (!selected || rank < selected.rank) selected = { number, rank, trigger, detail }
+      if (rank === 0) break
+      continue
     }
     core.info(`PR #${number} kvalifiserer på commit ${pull.head.sha} (${trigger}; ${detail}).`)
     core.setOutput('pr_number', String(number))
@@ -768,7 +830,12 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
     if (previousFix) core.setOutput('previous_fix', previousFix)
     return
   }
-  core.info('Ingen Dependabot-PR kvalifiserer.')
+  if (!selected) return core.info('Ingen Dependabot-PR kvalifiserer.')
+  const { number, trigger, detail } = selected
+  core.info(`PR #${number} kvalifiserer (${trigger}; ${detail}). Starter workflowen for den.`)
+  await github.rest.actions.createWorkflowDispatch({
+    owner, repo, workflow_id: workflowFile, ref: defaultBranch, inputs: { 'pr-number': String(number) },
+  })
 }
 
 const LOST_FIX_TRIGGER = 'Dependabot har laget PR-en på nytt uten den tidligere rettelsen'
@@ -809,13 +876,18 @@ async function assessDependenatorCandidate({ api, pull, defaultBranch, wait = pa
   }
   const checks = await readChecks({ api, headSha: pull.head.sha })
   const redCi = hasFailedCi(checks)
+  if (checks.checkRuns.some(job => job.status !== 'completed') ||
+      checks.workflowRuns.some(run => run.status !== 'completed') ||
+      (checks.combinedStatus.total_count > 0 && checks.combinedStatus.state === 'pending')) {
+    return { reason: 'venter på at CI blir ferdig' }
+  }
   if (rebased) {
     // A red check after the rebase most likely fails as in the last
     // assessment, for example CodeQL before it supports a new Kotlin version.
     if (redCi) return { reason: 'CI er rød etter rebasen' }
     if (summarizeChecks(checks).state !== 'success') return { reason: 'venter på at CI blir ferdig etter rebasen' }
   }
-  const policy = classifyUpdate(parseUpdatedDependencies(head.commit.message), await dependabotEcosystem(api, pull))
+  const policy = await updatePolicy(api, pull, head)
   // Automerge skips drafts, so a rebased draft needs a new assessment also
   // when the policy would allow automerge.
   if (!redCi && policy.automerge && !previousFix && !rebased) return { reason: `oppdateringen oppfyller versjonsreglene for automerge (${policy.reason})` }
@@ -826,7 +898,7 @@ async function assessDependenatorCandidate({ api, pull, defaultBranch, wait = pa
   // The trigger goes into the agent's prompt. It is a fixed text, because the
   // policy reason quotes the commit message, which is upstream data.
   let trigger = 'oppdateringen krever menneskelig vurdering'
-  if (redCi) trigger = 'CI feilet på head-commiten'
+  if (redCi) trigger = RED_TRIGGER
   if (rebased) trigger = REBASED_TRIGGER
   if (previousFix) trigger = LOST_FIX_TRIGGER
   return {

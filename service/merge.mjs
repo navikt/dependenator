@@ -40,6 +40,14 @@ function client({ request, repository, result, now }) {
     return request(method, path, body)
   }
 
+  // Gjenbruk bare innhold med full commit-SHA i denne ene kjøringen. Da
+  // holder tre patcher seg innenfor kallbudsjettet også ved ny kontroll.
+  const snapshots = new Map()
+  async function snapshot(path) {
+    if (!snapshots.has(path)) snapshots.set(path, call('GET', base + path))
+    return { data: await snapshots.get(path) }
+  }
+
   async function pages(path, params = {}, field, cleanup = false) {
     const items = []
     let expected
@@ -97,6 +105,12 @@ function client({ request, repository, result, now }) {
         listForRef: ({ ref }) => pages('/commits/' + commit(ref) + '/check-runs', {}, 'check_runs'),
       },
       repos: {
+        getCommit: async ({ ref }) => snapshot('/commits/' + commit(ref)),
+        getContent: async ({ ref, path }) => {
+          check(typeof path === 'string' && path.length <= 4096 &&
+            /^(?:[A-Za-z0-9_@-][A-Za-z0-9._@-]*\/)*package\.json$/.test(path))
+          return snapshot('/contents/' + path + '?ref=' + commit(ref))
+        },
         getCombinedStatusForRef: async ({ ref }) => {
           const data = await call('GET', base + '/commits/' + commit(ref) + '/status')
           check(data.sha === ref && Number.isSafeInteger(data.total_count) && data.total_count >= 0)

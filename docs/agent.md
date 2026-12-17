@@ -1,6 +1,6 @@
 # Fra Dependabot-PR til review
 
-Velgeren sjekker åpne PR-er fra Dependabot mot standardbranchen, eldste først. Den bruker ingen modell når køen er tom. Den tar med en rød sjekk, en feilet workflow eller en rød commit-status. En ventende godkjenning alene starter ingen analyse. Den behandler også oppdateringer utenfor versjonsreglene for automerge, selv når automerge er avslått.
+Velgeren sjekker åpne PR-er fra Dependabot mot standardbranchen. Den venter på pågående CI. Blant aktuelle PR-er kommer mulige sikkerhetsrettelser først, så feil i CI og tapte rettelser, deretter øvrige oppgraderinger. Eldste PR går først innen hver gruppe. Etiketter og standardteksten fra Dependabot er bare signaler for prioritering. Ingen av dem gir tillatelse til å flette. Den bruker ingen modell når køen er tom. Den tar med en rød sjekk, en feilet workflow eller en rød commit-status. En ventende godkjenning alene starter ingen analyse. Den behandler også oppdateringer utenfor versjonsreglene for automerge, selv når automerge er avslått.
 
 1. Velgeren binder vurderingen til en bestemt commit. En PR fra en fork avvises. Automatikken hopper over fremmede commits og utkast som den ikke har behandlet.
 2. Dependenator leser endringslogger, kode og resultater fra CI. Den vurderer om det er nok å oppdatere avhengigheten. Den kan foreslå og pushe en rettelse direkte på PR-branchen.
@@ -10,6 +10,10 @@ Velgeren sjekker åpne PR-er fra Dependabot mot standardbranchen, eldste først.
 **Én kommentar per vurdering.** `github-actions[bot]` viser først at kontrollene venter. Resultatene, lenken til kjøringen og neste steg erstatter ventestatusen i samme kommentar. Ny validering av vurderingen oppdaterer resultatene der. En ny analyse får sin egen kommentar, slik at du kan se hvilken kjøring som publiserte hver vurdering. Profilen `manual` gir veiledning om CI i stedet for en automatisk validering.
 
 Skriv `/dependenator` i en **ny** PR-kommentar for å prøve igjen. Skriv som personlig bruker med skrivetilgang. Kommandoen fungerer også på utkast og tidligere vurderte PR-er. En instruks kan ikke endre modell, filregler eller kjøre flere PR-er. I Actions kan du også starte én vurdering med PR-nummer.
+
+## Sikkerhetsmeldinger
+
+For utvalgte offentlige npm-pakker kan Dependenator sammenligne to eksakte versjoner med [GitHub Advisory Database](https://github.com/advisories). Oppslaget gjelder én direkte versjonsendring i en verifisert Dependabot-commit. Andre økosystemer, intervaller og grupper er utenfor denne kontrollen. Tomt resultat betyr at det mangler bekreftede treff. En offentlig sikkerhetsmelding alene viser ikke om appen er eksponert. Se [varsler uten PR](tidsplan.md) for lokal oppfølging med egen GitHub-konto.
 
 ## Slik leser du vurderingen
 

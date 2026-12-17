@@ -1,11 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { automerge } from './merge.mjs'
+import policy from '../actions/automerge/automerge.js'
 
 const repository = { id: '123', name: 'navikt/demo', branch: 'main' }
 const slug = 'dep-merge'
 const head = 'a'.repeat(40)
 const previous = 'b'.repeat(40)
+const manifest = { filename: 'scripts/fixtures/ui/package.json', sha: 'c'.repeat(40), status: 'modified', additions: 1, deletions: 1 }
 const tuesday = new Date('2026-11-24T09:00:00Z')
 const saturday = new Date('2026-11-28T09:00:00Z')
 const bot = { login: 'dependabot[bot]' }
@@ -49,12 +51,21 @@ function fixture(overrides = {}) {
         case 'pulls': return data.pulls.slice(offset, offset + 100)
         case 'pulls/1/reviews': return reviews.slice()
         case 'pulls/1': return data.reads.shift() ?? pull
-        case 'pulls/1/files': return [{ filename: 'package.json' }]
+        case 'pulls/1/files': return [data.devPatch ? manifest : { filename: 'package.json' }]
         case 'pulls/1/commits': return [{
-          sha: head, author: bot, committer: { login: 'web-flow' },
+          sha: head, author: bot, committer: { login: 'web-flow' }, parents: [{ sha: previous }],
           commit: { verification: { verified: true }, message:
-            'Bump\n---\nupdated-dependencies:\n- dependency-name: example\n  dependency-version: 1.0.2\n  update-type: version-update:semver-' + data.update + '\n...' },
+            'Bump\n---\nupdated-dependencies:\n- dependency-name: example\n  dependency-version: 1.0.2\n  ' +
+            (data.devPatch ? 'dependency-type: direct:development' : 'update-type: version-update:semver-' + data.update) + '\n...' },
         }]
+        case 'commits/' + head: return { sha: head, parents: [{ sha: previous }], files: [manifest] }
+        case 'contents/' + manifest.filename: {
+          const ref = params.get('ref')
+          const version = ref === head ? '1.0.2' : data.oldVersion ?? '1.0.1'
+          const bytes = Buffer.from(JSON.stringify({ devDependencies: { example: version } }))
+          return { path: manifest.filename, sha: ref === head ? manifest.sha : 'd'.repeat(40), type: 'file',
+            encoding: 'base64', content: bytes.toString('base64'), size: bytes.length }
+        }
         case 'commits/' + head + '/check-runs': {
           const checks = data.checks ?? [{ status: 'completed', conclusion: 'success' }]
           return { check_runs: checks.slice(offset, offset + 100), total_count: data.total ?? checks.length }
@@ -92,6 +103,47 @@ test('Den delte policyen velger PR og gjentar kontrollene på serveren før godk
   assert.equal(writes[0].body.event, 'APPROVE')
   assert.equal(writes[0].body.commit_id, head)
   assert.deepEqual(writes[1], { pullRequestId: 'PR_1', expectedHeadOid: head })
+  assert.ok(!calls.some(path => path.includes('/contents/')))
+})
+
+test('Ved ukjent type leses bare manifestene for commiten og dens forelder', async () => {
+  const { run, calls, writes } = fixture({ devPatch: true })
+  assert.deepEqual(await run(), { candidates: 1, enqueued: 1 })
+  const base = '/repos/navikt/demo/'
+  assert.deepEqual(calls.filter(path => path.includes('/contents/') || path === base + 'commits/' + head), [
+    base + 'commits/' + head,
+    base + 'contents/' + manifest.filename + '?ref=' + previous,
+    base + 'contents/' + manifest.filename + '?ref=' + head,
+  ])
+  assert.equal(calls.filter(path => path.endsWith('/pulls/1')).length, 2)
+  assert.equal(calls.filter(path => path.includes('/check-runs?')).length, 2)
+  // Én felles PR-liste og tre like store sett med oppslag på hver sin commit.
+  assert.ok(1 + 3 * (calls.length - 1) <= 74)
+  assert.equal(writes[0].body.commit_id, head)
+  assert.deepEqual(writes[1], { pullRequestId: 'PR_1', expectedHeadOid: head })
+  for (const options of [{ oldVersion: '0.9.0' }, { checks: [{ status: 'completed', conclusion: 'failure' }] }]) {
+    const blocked = fixture({ devPatch: true, ...options })
+    assert.deepEqual(await blocked.run(), { candidates: 0, enqueued: 0 })
+    assert.deepEqual(blocked.writes, [])
+  }
+})
+
+test('Adapteren avviser flytende referanser og andre stier før API-kall', async t => {
+  const { run, calls } = fixture()
+  t.mock.method(policy, 'findMergeCandidates', async ({ github }) => {
+    const { getCommit, getContent } = github.rest.repos
+    for (const ref of ['main', head.slice(1), head + '&other', head + '/status', null]) {
+      await assert.rejects(getCommit({ ref }), /Ufullstendig/)
+      await assert.rejects(getContent({ ref, path: 'package.json' }), /Ufullstendig/)
+    }
+    for (const path of ['../package.json', 'a/%2e%2e/package.json', '/package.json', 'x//package.json',
+      '.github/package.json', 'package.json?ref=main', 'pkg#test/package.json', 'package-lock.json', null]) {
+      await assert.rejects(getContent({ ref: head, path }), /Ufullstendig/)
+    }
+    return []
+  })
+  assert.deepEqual(await run(), { candidates: 0, enqueued: 0 })
+  assert.deepEqual(calls, [])
 })
 
 test('Skal aldri vurdere repoer som ikke har meldt seg på automerge', async () => {

@@ -1264,6 +1264,66 @@ describe('selectDependenatorCandidate', () => {
     assert.deepEqual(writes.dispatches, [])
   })
 
+  it('prefers security work, then red CI, before routine major upgrades', async () => {
+    const first = major()
+    const failed = { ...major({ sha: 'b'.repeat(40), ...red }), number: 2 }
+    const security = { ...major({ sha: 'c'.repeat(40) }), number: 3, labels: [{ name: 'security' }] }
+    // Distinct ref names are essential for the latest-activity check.
+    for (const pr of [first, failed, security]) {
+      pr.head.ref += '-' + pr.number
+      pr.activities[0].ref = 'refs/heads/' + pr.head.ref
+    }
+    for (const pulls of [[first, failed], [first, failed, security]]) {
+      const { writes } = await select(pulls, { requested: '' })
+      assert.deepEqual(writes.dispatches.map(d => d.inputs['pr-number']), [String(pulls.length)])
+    }
+    const pending = major({ workflowRuns: [{ status: 'in_progress' }] })
+    assert.deepEqual((await select([pending], { requested: '' })).writes.dispatches, [])
+  })
+
+  it('confirms an exact dev patch even without update-type, with all merge gates intact', async () => {
+    const parent = 'b'.repeat(40)
+    const file = { status: 'modified', additions: 1, deletions: 1, filename: 'fixtures/example/package.json', sha: 'c'.repeat(40) }
+    const name = 'vite'
+    const before = '{"name":"fixture","devDependencies":{"vite":"7.3.7"}}'
+    const after = before.replace('7.3.7', '7.3.8')
+    const message = dependabotMessage({ name, version: '7.3.8' }).replace('direct:production', 'direct:development')
+    async function run({ old = before, next = after, change = {}, source = parent, ...overrides } = {}) {
+      const pull = dependabotPr({ files: [file], changed_files: 1, message, ...overrides })
+      pull.commits[0].parents = [{ sha: parent }]
+      const fake = fakeGitHub({ pulls: [pull] })
+      const github = fake.actions
+      github.rest.repos.getCommit = async ({ ref }) => ({ data: { sha: ref, parents: [{ sha: source }], files: [{ ...file, ...change }] } })
+      github.rest.repos.getContent = async ({ ref, path }) => {
+        assert.ok([parent, HEAD].includes(ref))
+        const text = ref === HEAD ? next : old
+        return { data: { type: 'file', path, sha: file.sha, encoding: 'base64', size: text.length,
+          content: Buffer.from(text).toString('base64') } }
+      }
+      const core = fakeCore()
+      const candidates = await findMergeCandidates({ github, context: scheduled, core, preview: true })
+      await selectDependenatorCandidate({ github, context: scheduled, core, requested: '', allowQueue: true,
+        defaultBranch: 'main', workflowFile: 'dependenator.lock.yml' })
+      return [candidates.length, fake.writes.dispatches.length]
+    }
+    assert.deepEqual(await run(), [1, 0])
+    for (const invalid of [
+      { next: after.replace('fixture', 'other') }, { next: after.replace('7.3.8', '7.3.9') },
+      { next: 'unavailable' }, { changed_files: 2 }, { change: { status: 'added' } },
+      { source: HEAD }, { change: { sha: HEAD } }, { change: { filename: 'different/package.json' } },
+      { change: { filename: '../package.json' } }, { change: { additions: 2 } },
+      { old: before.replace('7.3.7', '7.2.9') }, { old: before.replace('7.3.7', '7.3.9') },
+      { old: before.replace('7.3.7', '^7.3.7') }, { old: before.replace('7.3.7', '7.3.7-rc.1') },
+      { old: before.replace('devDependencies', 'dependencies'), next: after.replace('devDependencies', 'dependencies') },
+      { old: before.replace('fixture', 'vite'), next: after.replace('fixture', 'vite') },
+      { message: message.replace('development', 'production') },
+      { message: message.replace('\n...', '\n  update-type: null\n...') },
+    ]) assert.deepEqual(await run(invalid), [0, 1], JSON.stringify(invalid))
+    assert.deepEqual(await run(red), [0, 1])
+    assert.deepEqual(await run({ rollupContexts: [] }), [0, 0])
+    assert.deepEqual(await run({ activities: [] }), [0, 0])
+  })
+
   it('starts the workflow for the oldest qualifying PR when no PR is given', async () => {
     const skippedPull = dependabotPr({ head: { ...dependabotPr().head, ref: 'dependabot/npm_and_yarn/other-1.0.1' } })
     const first = { ...major({ sha: 'b'.repeat(40) }), number: 2 }

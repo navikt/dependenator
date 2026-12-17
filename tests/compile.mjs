@@ -36,8 +36,10 @@ for (const profile of profiles) {
       'navikt/dependenator/.github/workflows/shared/dependenator.md@' + ref,
       'navikt/dependenator/actions/automerge/selector@' + ref, 'frozen-pnpm.cjs', 'GH_AW_MAX_DAILY_AI_CREDITS: "1000"',
       'id: checkout_guard', 'id: flyway_notes', 'dependenator-tools/flyway-notes.py',
-      'id: review_context', 'ci-evidence.py', 'related-prs.js',
+      'id: review_context', 'ci-evidence.py', 'related-prs.js', 'advisories.js',
       'ALLOW_NAIS: ' + (profile.allowNais ? 'enabled' : 'disabled')]) assert.ok(lock.includes(marker), marker)
+    assert.ok(lock.includes(JSON.stringify(JSON.stringify({ activationComments: 'false' }))),
+      'the commit notice must be disabled without disabling the assessment')
     assert.ok(lock.indexOf('id: review_context') > lock.indexOf('id: install_tools'))
     assert.ok(lock.indexOf('id: review_context') < lock.indexOf('git checkout -B "$HEAD_REF" "$HEAD_SHA"'))
     assert.equal(/^  schedule:/m.test(lock), profile.nightly !== false)

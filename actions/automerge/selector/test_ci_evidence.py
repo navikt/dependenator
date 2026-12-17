@@ -63,6 +63,60 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn("log", self.collect()[0])
         self.assertEqual(ci.log_summary(LOG.replace(MERGE, HEAD), HEAD, None)["checkout"], "head")
 
+    def test_build_is_job_status_only(self):
+        self.jobs = [dict(self.job, id=i, name=name) for i, name in enumerate(
+            ["build", "Build and deploy", "Analyze build", "Rebuild"], 11)]
+        self.assertEqual(self.collect(), [
+            dict(event="pull_request", kind="build", url="https://github.com/team/app/actions/runs/10/job/11")
+        ])
+        self.assertFalse(any(p.endswith("/logs") for p in self.requests))
+
+    def test_completed_consumer_step_is_distinct_from_job_kind_and_checkout_log(self):
+        step = dict(number=13, status="completed", conclusion="success")
+        self.job.update(name="Lint / Typecheck / Test (Node)", steps=[
+            dict(step, name="Verify packed sample-ui consumer"),
+            dict(step, number=14, name="Test packed @example/lib consumer"),
+        ])
+        self.jobs.append(dict(self.job, id=12, name="private", steps=[
+            dict(step, name="Verify packed consumer"),
+        ]))
+        steps = [dict(kind="packed_consumer", number=n, conclusion="success") for n in (13, 14)]
+        self.assertEqual(self.collect(), [
+            dict(event="pull_request", kind="test", steps=steps,
+                 url="https://github.com/team/app/actions/runs/10/job/11"),
+            dict(event="pull_request", kind="other", steps=steps[:1],
+                 url="https://github.com/team/app/actions/runs/10/job/12"),
+        ])
+        self.assertFalse(any(p.endswith("/logs") for p in self.requests))
+
+    def test_job_name_unfinished_or_failed_step_cannot_supply_consumer_evidence(self):
+        step = dict(name="Verify packed sample-ui consumer", number=13, status="completed", conclusion="success")
+        self.job.update(name=step["name"], steps=[])
+        self.assertEqual(self.collect(), [])
+        self.job.update(name="Build")
+        for change in (dict(conclusion="skipped"), dict(conclusion="failure"), dict(status="in_progress"),
+                       dict(number=True), dict(number=0), dict(number="13"), dict(name=None),
+                       dict(name="Skip verify packed consumer"), dict(name=step["name"] + "\nprivate")):
+            with self.subTest(change=change):
+                self.job.update(steps=[dict(step, **change)])
+                self.assertNotIn("steps", self.collect()[0])
+        self.job.update(steps=[step])
+        for change in (dict(head_sha=MERGE), dict(run_id=9), dict(run_attempt=1), dict(conclusion="failure")):
+            with self.subTest(change=change), patch.dict(self.job, change):
+                self.assertEqual(self.collect(), [])
+
+    def test_shards_do_not_hide_consumer_or_displace_the_single_smoke_log(self):
+        self.jobs += [dict(self.job, id=i, name="E2E") for i in range(12, 20)]
+        steps = [dict(name="Verify packed consumer", status="completed", conclusion="success", number=i)
+                 for i in range(1, 10)]
+        self.jobs.append(dict(self.job, id=21, name="build", steps=steps))
+        items = self.collect()
+        self.assertEqual(len(items), 6)
+        self.assertEqual(items[0]["log"]["playwright_passed"], 8)
+        self.assertEqual(items[1]["kind"], "build")
+        self.assertEqual([step["number"] for step in items[1]["steps"]], [1, 2, 3])
+        self.assertEqual([p for p in self.requests if p.endswith("/logs")], ["actions/jobs/11/logs"])
+
     def test_main_moved_but_the_same_head_was_tested_on_an_earlier_base(self):
         self.pull["merge_commit_sha"] = "c" * 40
         self.commit = dict(sha=MERGE, parents=[dict(sha="d" * 40), dict(sha=HEAD)])
