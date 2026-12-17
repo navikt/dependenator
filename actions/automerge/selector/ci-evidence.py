@@ -6,7 +6,11 @@ import re
 import subprocess
 
 SHA = re.compile(r"[a-f0-9]{40}")
-KINDS = ("smoke", "e2e", "integration", "kotlin", "gradle", "vitest", "test")
+KINDS = ("smoke", "e2e", "integration", "kotlin", "gradle", "vitest", "test", "build", "other")
+PACKED_CONSUMER = re.compile(
+    r"(?:verify|test) packed (?:(?:@[a-z0-9_-]{1,64}/)?[a-z0-9][a-z0-9._-]{0,99} )?consumer",
+    re.ASCII | re.IGNORECASE,
+)
 MAX_BYTES = 1024 * 1024
 
 
@@ -35,6 +39,27 @@ def identifier(value):
 def green(item, sha):
     return (identifier(item.get("id")) and item.get("head_sha") == sha and
             item.get("status") == "completed" and item.get("conclusion") == "success")
+
+
+def job_kind(name):
+    if name.strip().lower() == "build":
+        return "build"
+    words = set(re.findall(r"[a-z0-9]+", name.lower()))
+    if words.intersection(("smoke", "e2e", "vitest", "test", "tests")):
+        return next((k for k in KINDS if k in words or k + "s" in words), None)
+
+
+def successful_steps(job):
+    # A step name alone cannot prove what was installed, checked out or tested.
+    found = []
+    for step in job.get("steps") or []:
+        if (isinstance(step, dict) and identifier(step.get("number"))
+                and step.get("status") == "completed" and step.get("conclusion") == "success"
+                and isinstance(step.get("name"), str) and PACKED_CONSUMER.fullmatch(step["name"])):
+            found.append(dict(kind="packed_consumer", number=step["number"], conclusion="success"))
+            if len(found) == 3:
+                break
+    return found
 
 
 def log_summary(raw, head, merge, prior_merge=None):
@@ -101,12 +126,10 @@ def evidence(repo, number, head):
         for job in json.loads(fetch(repo, path))["jobs"]:
             if not green(job, head) or job["run_id"] != run_id or job["run_attempt"] != attempt:
                 continue
-            words = set(re.findall(r"[a-z0-9]+", job["name"].lower()))
-            if not words.intersection(("smoke", "e2e", "vitest", "test", "tests")):
-                continue
-            kind = next((k for k in KINDS if k in words or k + "s" in words), None)
-            if kind:
-                jobs.append((kind, event, run_id, job["id"]))
+            kind = job_kind(job["name"])
+            steps = successful_steps(job)
+            if kind or steps:
+                jobs.append((kind or "other", event, run_id, job["id"], steps))
         if len(seen) >= 4:
             break
     results = []
@@ -119,9 +142,15 @@ def evidence(repo, number, head):
         parents = commit.get("parents", [])
         return commit.get("sha") == sha and len(parents) == 2 and parents[1].get("sha") == head
 
-    for kind, event, run_id, job_id in sorted(jobs, key=lambda j: KINDS.index(j[0]))[:6]:
+    # Keep the first smoke/e2e job for the log summary. Prefer jobs with
+    # structured step evidence over additional shards of the same test suite.
+    jobs.sort(key=lambda j: KINDS.index(j[0]))
+    jobs[1:] = sorted(jobs[1:], key=lambda j: not j[4])
+    for kind, event, run_id, job_id, steps in jobs[:6]:
         entry = {"event": event, "kind": kind,
                  "url": f"https://github.com/{repo}/actions/runs/{run_id}/job/{job_id}"}
+        if steps:
+            entry["steps"] = steps
         if not results and kind in ("smoke", "e2e"):
             try:
                 raw = fetch(repo, f"actions/jobs/{job_id}/logs")

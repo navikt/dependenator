@@ -211,3 +211,17 @@ test('a later failed assessment on the current commit blocks a stale promotion',
     assert.deepEqual(f.writes, expected)
   }
 })
+
+test('links only to one waiting PR run for the expected head, using the repository URL', async () => {
+  for (const [rows, linked] of [
+    [[{ event: 'pull_request', id: 234, head_sha: sha, conclusion: 'action_required', html_url: 'https://invalid.example/' }], true],
+    [[{ event: 'pull_request', id: 234, head_sha: other, conclusion: 'action_required' }], false],
+    [[{ event: 'pull_request', id: 234, head_sha: sha, conclusion: 'action_required' }, { event: 'pull_request' }], false],
+  ]) {
+    const f = fixture({ initial: other })
+    f.github.rest.actions.listWorkflowRunsForRepo = async () => ({ data: { workflow_runs: rows } })
+    await f.invoke()
+    assert.equal(f.comment.body.includes('[kjøringen i Actions](https://github.com/navikt/test/actions/runs/234)'), linked)
+    assert.doesNotMatch(f.comment.body, /invalid[.]example/)
+  }
+})

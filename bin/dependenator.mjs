@@ -3,6 +3,7 @@ import { parseArgs } from 'node:util'
 import { execFileSync } from 'node:child_process'
 import { realpathSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { alerts } from './alerts.mjs'
 import { install } from './install.mjs'
 import { entry, isolatedEnv } from './files.mjs'
 
@@ -12,6 +13,8 @@ const usage = `Dependenator – kjør fra rotmappen i repoet du vil sette opp
   init     Opprett oppsett og kompiler
   sync     Oppdater fra .github/dependenator.json
   check    Kontroller genererte filer lokalt
+  alerts navikt/repo [navikt/repo ...]
+           Les åpne Dependabot-varsler uten åpen sikkerhets-PR med lokal gh-konto
 
   --repo MAPPE            Velg en annen arbeidskopi
   --profile PROFIL        pnpm, gradle, gradle-unittest, next, next-demo, manual eller off
@@ -29,6 +32,13 @@ try {
   const { values, positionals } = parseArgs({ allowPositionals: true, allowNegative: true, options })
   if (values.help || !positionals.length) {
     console.log(usage)
+  } else if (positionals[0] === 'alerts') {
+    if (process.env.CI || process.env.GITHUB_ACTIONS) throw Error('Kjør alerts lokalt utenfor CI.')
+    if (Object.keys(values).length) throw Error('alerts tar bare reponavn.')
+    const { reports, errors } = alerts(positionals.slice(1))
+    for (const report of reports) console.log(report)
+    for (const error of errors) console.error(error)
+    if (errors.length) process.exitCode = 1
   } else {
     if (positionals.length !== 1) throw Error('Forventet én kommando. Se --help.')
     const [mode] = positionals
@@ -57,6 +67,9 @@ try {
     console.log(/^0+$/.test(config.ref) ? 'Velg en publisert versjon før installasjon.' : 'navikt/dependenator@' + config.ref)
     if (result.notice) console.warn(result.notice)
     for (const message of result.conflicts ?? []) console.warn('Må løses før installasjon. ' + message)
+    if (config.nightly && config.profile !== 'off') {
+      console.log('Velg et fast tidspunkt kl. 00.30–01.47 i Europe/Oslo for versjonsoppdateringer i .github/dependabot.yml. Da får CI tid før nattvurderingene kl. 03.23 og 05.23. Se docs/tidsplan.md.')
+    }
     if (mode === 'check') console.log('Oppsettet stemmer med de genererte filene.')
     else {
       for (const name of result.remove ?? []) console.log('  Fjernes ved sync · .github/' + name)

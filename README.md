@@ -40,4 +40,6 @@ node ../dependenator/bin/dependenator.mjs init
 
 **Standardvalg** er Opus 5.5, inntil én ny vurdering per kjøring kl. 03.23 og 05.23 på hverdager (norsk tid) og ingen endringer i Nais-manifester. Legg til `--no-nightly` i begge `init`-kommandoene for kun manuelle vurderinger. Modellen og kredittgrensene er felles.
 
+La Dependabot sjekke ordinære versjoner før nattjobbene. Se [anbefalt tidsplan og varsler uten PR](docs/tidsplan.md). Kjør `node ../dependenator/bin/dependenator.mjs alerts navikt/repo` lokalt med eksisterende lesetilgang til Security.
+
 [Profiler, forbruk og feilsøking](docs/agent.md) · [Automerge](docs/automerge.md) · [Bytte fra eSyfo og oppgradere](docs/migrering.md) · [Utvikling og test](docs/utvikling.md) · [Meld sikkerhetsfeil](SECURITY.md)

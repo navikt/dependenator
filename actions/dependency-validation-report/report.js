@@ -80,7 +80,10 @@ function summary(env, assessed, runUrl, { conflict = false, unknown = false, wai
   } else if (assessed.verdict !== 'ready') {
     status = '🔎 **Trenger manuell oppfølging** · Kontrollene besto. Avklar funnene i vurderingen før review.'
   } else if (waiting) {
-    status = '⏳ **PR-CI venter på godkjenning** · Les diffen og godkjenn kjøringen i Actions. Valideringen erstatter ingen påkrevde sjekker.'
+    const target = Number.isSafeInteger(waiting)
+      ? '[kjøringen i Actions](' + new URL('../../' + waiting, runUrl).href + ')'
+      : 'kjøringen i Actions'
+    status = '⏳ **PR-CI venter på godkjenning** · Les diffen og godkjenn ' + target + '. Valideringen erstatter ingen påkrevde sjekker.'
   } else {
     status = assessed.initial === env.EXPECTED_HEAD
       ? '✅ **Klar for review** · Kontrollene besto uten kodeendring. Se gjennom oppgraderingen før godkjenning.'
@@ -150,7 +153,12 @@ async function awaitingApproval(github, api, head) {
   const { data } = await github.rest.actions.listWorkflowRunsForRepo({
     ...api, head_sha: head, status: 'action_required', per_page: 100,
   })
-  return data.workflow_runs.some(run => run.event === 'pull_request')
+  const pending = data.workflow_runs.filter(run => run.event === 'pull_request')
+  if (!pending.length) return false
+  const [run] = pending
+  if (pending.length === 1 && run.head_sha === head && run.conclusion === 'action_required' &&
+      Number.isSafeInteger(run.id) && run.id > 0) return run.id
+  return true
 }
 
 async function report({ github, context, env, info }) {
