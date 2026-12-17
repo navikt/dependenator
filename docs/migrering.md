@@ -1,74 +1,72 @@
-# Bytt fra eSyfo eller oppgrader
+[Dependenator](../README.md) / Vedlikehold
 
-## Direkte overgang fra eSyfo
+# Oppgrader, endre eller fjern Dependenator
 
-Bytt ett apprepo om gangen i én PR. Du kan gå rett fra dagens eSyfo-oppsett til Dependenator uten å oppgradere den gamle automerge-workflowen først. Den gamle må være stanset før nye referanser til Dependenator kommer inn.
-
-### 1. Ta vare på dagens oppsett
-
-Kjør fra appens rot med en gjennomgått utgivelse av Dependenator i nabomappen. Velg [profilen](agent.md#oppsett) fra dagens `dependency-validation.yaml`. Eksempelet bruker Next.js. Automatisk gjenkjenning kan foreslå vanlig pnpm selv om appen trenger `next`.
-
-```sh
-cli=../dependenator/bin/dependenator.mjs
-profil=next
-node "$cli" plan --profile "$profil" --automerge preview
-```
-
-Planen viser filer som må erstattes. Noter byggekommando, Java-versjon, Gradle-katalog, nettverk og egne testinstruksjoner. For monorepoer må du kontrollere at alle delprosjekter testes. Noter også åpne utkast med etiketten `copilot-fix`.
-
-### 2. Stans gamle kjøringer
-
-Deaktiver gammel automerge og gammel vurdering i GitHub Actions. Å sette `copilot-review: false` stopper bare review. La påbegynte kjøringer og tilhørende valideringer fullføre. Kontroller ventende jobber, gamle appgodkjenninger, auto-merge og merge-køen. Rydd opp før du fortsetter.
-
-### 3. Bytt filene i samme PR
-
-Fjern disse gamle filene under `.github/workflows/` fra arbeidskopien etter at du har tatt vare på tilpasningene.
-
-- `dependabot-automerge.yaml` eller den lokale kalleren med annet navn
-- `dependabot-copilot-fix.md` og `dependabot-copilot-fix.lock.yml`
-- `dependency-validation.yaml` som installasjonen lager på nytt
-
-Behold ordinær CI, deploy, `dependency-submission*.yaml`, teamets instruksjoner og `.github/aw/actions-lock.json`. Fjern bare gamle importfiler under `.github/aw/imports/` som ingen andre bruker.
-
-```sh
-node "$cli" init --profile "$profil" --automerge preview
-```
-
-Første forsøk viser manifestet og stopper for godkjenning. Kontroller kilder og pinner. Bruk de samme valgene igjen.
-
-```sh
-node "$cli" init --profile "$profil" --automerge preview --approve
-```
-
-Overfør nødvendige tilpasninger til `.github/dependenator.json`. Ved endringer kjører du `node "$cli" sync` og eventuelt `sync --approve` etter kontroll. Opprett etiketten `dependenator` og utvid eksisterende `exclude-paths` som i [hurtigstarten](../README.md#kom-i-gang). Behold andre unntak. Avslutt med `node "$cli" check` og gjennomgå alle endrede og nye filer før merge.
-
-### 4. Kontroller overgangen
-
-Kontroller at valideringen er aktiv i Actions etter merge. Skriv `/dependenator` på én åpen Dependabot-PR og bekreft at kommentaren gjelder riktig commit. Sjekk neste nattkjøring og kjør [automerge i lesemodus](automerge.md). Aktiver godkjenning først etter verifisering av app, miljø, påkrevde sjekker og merge-kø.
-
-**Gjenbruk av teamets app.** Behold eksisterende app og botnavn. Kontroller først at appen har tilgang til repoet. Følg [oppsettet for teamets app](automerge.md#bruk-teamets-app) med appens Client ID og slug i miljøet `dependenator-automerge`. Det gamle miljøet `dependabot-automerge` og hemmeligheten `AUTOMERGE_APP_PRIVATE_KEY` brukes ikke av Dependenator. GitHub lar deg ikke lese en lagret hemmelighet tilbake. Bruk sikker nøkkelforvaltning og koordiner rotasjon med appens eier. Ikke tilbakekall nøkler som andre repoer fortsatt bruker.
-
-Les tidligere rettelser på åpne utkast før du bestiller ny vurdering. Tidligere kommentarer og valideringer følger den gamle workflowen. Dependenator overtar dem ikke automatisk.
-
-**Tilbakerulling** krever at du stanser nye kjøringer, venter på aktive jobber og kontrollerer kø og godkjenninger. Tilbakefør installasjons-PR-en før du aktiverer gamle workflows igjen. Gå gjennom eksisterende rettelser separat.
+Bruk [hurtigstarten](../README.md#kom-i-gang) ved første installasjon. Har dere allerede `.github/dependenator.json`, bruker dere `sync`. Kjør kommandoene fra roten av apprepoet på en egen gren med ren arbeidskopi.
 
 ## Oppgrader Dependenator
 
-Har dere en eldre pilot med to automerge-jobber og `DEPENDENATOR_AUTOMERGE`, må dere velge modus eksplisitt med `--automerge preview` på `plan` og `sync` under overgangen. Stans først eksisterende godkjenning. Fjern gamle variabler for kommentar og automerge etter oppgradering. Fullfør pågående valideringer først. Nye vurderinger bruker GitHub Actions. Se [valg av automerge](automerge.md) før dere aktiverer godkjenning igjen.
+### Velg utgivelse
 
-Hent og kontroller den nye utgivelsen i nabomappen. Oppdater alle referanser i samme PR fra appens rot.
+Kontroller at `../dependenator` er en ren klone av [navikt/dependenator](https://github.com/navikt/dependenator). Se gjennom [utgivelsen](https://github.com/navikt/dependenator/releases) og endringene siden versjonen dere bruker. Kommandoene velger siste uforanderlige utgivelse. Stopp ved feil eller uventet commit.
 
 ```sh
-ref=$(git -C ../dependenator rev-parse HEAD)
-node ../dependenator/bin/dependenator.mjs plan --ref "$ref"
-node ../dependenator/bin/dependenator.mjs sync --ref "$ref"
-node ../dependenator/bin/dependenator.mjs check
+tag=$(gh api repos/navikt/dependenator/releases/latest --jq 'select(.immutable == true) | .tag_name') &&
+  test -n "$tag" &&
+  git -C ../dependenator fetch origin tag "$tag" &&
+  git -C ../dependenator switch --detach "refs/tags/$tag" &&
+  git -C ../dependenator log -1 --oneline
 ```
 
-Ved endret manifest må du kontrollere det før du bruker `sync --ref "$ref" --approve`. Uten ny `--ref` beholder `sync` eksisterende pinne. Kjør fra samme versjon av verktøyet som du vil ta i bruk.
+### Oppdater apprepoet
 
-Verktøyet kompilerer i en midlertidig mappe. Kontrollsummene i `.github/aw/dependenator.lock.json` beskytter genererte filer mot utilsiktet overskriving. Behold tilpasningene i `.github/dependenator.json` og krev review av både filer og kontrollsummer.
+Bruk verktøyet fra utgivelsen du valgte. Uten `--ref` beholder `sync` versjonen i konfigurasjonen.
+
+```sh
+ref=$(git -C ../dependenator rev-parse HEAD) &&
+  node ../dependenator/bin/dependenator.mjs plan --ref "$ref"
+```
+
+Kontroller profil, kommandoer og filer som skal fjernes. Løs alle konflikter i planen. Hvis en generert fil er endret lokalt, sammenlign med siste godkjente versjon og ta vare på endringene før du gjenoppretter filen. La kontrollsummene stå.
+
+```sh
+node ../dependenator/bin/dependenator.mjs sync --ref "$ref"
+```
+
+Stopper `sync` ved et endret gh-aw-manifest, gå gjennom endringene. Kjør deretter samme kommando med `--approve` hvis du godtar dem. Fortsett først når `sync` har lyktes.
+
+```sh
+node ../dependenator/bin/dependenator.mjs check &&
+  git status --short &&
+  git diff --stat
+```
+
+Sjekk at `check` viser forventet SHA. Finn også arbeidsflyter dere vedlikeholder selv med `git grep -n 'navikt/dependenator/' -- .github/workflows`. Oppdater eventuelle separate referanser til samme SHA. Gå gjennom alle nye og endrede filer i én PR, inkludert manifest og kontrollsummer. Etter fletting, kontroller hvilken versjon som faktisk kjører i Actions.
+
+## Endre oppsettet
+
+Bruk samme versjon av verktøyet som `ref` i `.github/dependenator.json`. Endre [innstillingene](oppsett.md#tilpass-et-eksisterende-oppsett) der eller bruk flagg. Her slår vi av nattkjøring og beholder kommandoen i PR-er.
+
+```sh
+node ../dependenator/bin/dependenator.mjs plan --no-nightly
+node ../dependenator/bin/dependenator.mjs sync --no-nightly
+```
+
+`plan` lagrer ingen valg. Gjenta flaggene ved `sync`, også ved eventuell godkjenning av manifestet. Avslutt med `check` og en PR som ved oppgradering.
+
+## Bytt fra en annen arbeidsflyt
+
+1. Ta vare på testkommandoer, verktøyversjoner og lokale tilpasninger. Velg en [profil](oppsett.md#velg-profil) som dekker de samme testene.
+2. Deaktiver jobbene dere erstatter. Avklar aktive kjøringer, tidligere rettelser, appgodkjenninger og køplasser.
+3. Fjern de gamle kallene og filer som bare de bruker i samme PR som det nye oppsettet. Behold ordinær CI, deploy og delte filer som `.github/aw/actions-lock.json`.
+4. Følg [hurtigstarten](../README.md#kom-i-gang). Kontroller én vurdering på riktig commit. Test eventuell [automerge i lesemodus](automerge.md#prøv-lesemodus) før aktivering.
+
+## Rull tilbake
+
+Stans berørte arbeidsflyter i Actions og kontroller aktive jobber, godkjenninger og køen. Tilbakefør hele endrings-PR-en, inkludert kontrollsummer. Kjør `check` fra den tidligere versjonen og verifiser oppsettet før dere åpner igjen. Rettelser som allerede er pushet til andre grener, må vurderes separat. Ved [sentral automerge](github-app.md) endrer en eldre SHA i apprepoet ikke koden som kjører på Nais. Stans automerge og be driftsansvarlig fjerne tilgangen ved avvik. Ved et sikkerhetsavvik, følg [rutinen for hendelser](../SECURITY.md).
 
 ## Avinstaller
 
-Deaktiver workflowene og avbryt ventende jobber. Kontroller køplass, appgodkjenninger og åpne utkast. Fjern filene som er oppført i `.github/aw/dependenator.lock.json` relativt til `.github/`, selve oversikten og `.github/dependenator.json` i én PR. Behold delte filer. Rydd egne unntak i Dependabot. Fjern appens tilgang og slett det dedikerte miljøet hvis ingen andre bruker det.
+Stans jobbene som ved tilbakerulling. Fjern filene som er listet i `.github/aw/dependenator.lock.json` relativt til `.github/`, selve listen og `.github/dependenator.json`. Se etter separate kall. Rydd opp i egne unntak i Dependabot. Behold filer som deles med andre arbeidsflyter.
+
+Trekk tilbake appens tilgang til repoet hvis ingen andre trenger den. Fjern dedikerte miljøer og hemmeligheter. Ved [sentral automerge](github-app.md) må driftsansvarlig også fjerne tilgangen.
