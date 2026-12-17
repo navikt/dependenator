@@ -1,45 +1,73 @@
-<img src="docs/assets/dependenator.png" align="right" width="90" alt="">
+<img src="docs/assets/dependenator.png" align="right" width="80" alt="">
 
 # Dependenator
 
-Dependenator gjør Dependabot-PR-er klare til gjennomgang. GitHub Actions samler vurderingen og valideringen i én kommentar. Der ser du hva som er endret, hva det betyr for appen, hvilke tester som besto og hva du bør gjøre videre.
+Dependenator undersøker hvordan en Dependabot-oppdatering påvirker koden din og kan rette byggefeil på samme gren. Du får [vurdering, testresultater og neste steg i én kommentar](docs/agent.md#hva-får-du-tilbake).
 
-- **Om natten** vurderer Dependenator oppdateringer med feil i CI, majoroppdateringer og andre endringer som trenger et menneske. Den kan rette kode og tester direkte på Dependabot-branchen. Et menneske godkjenner rettelsene.
-- **På forespørsel** gir `/dependenator` en ny vurdering av én PR. Du kan legge til en instruks, for eksempel `/dependenator Sjekk om oppgraderingen påvirker innloggingen`.
-- **På dagtid** kan [valgfri automerge](docs/automerge.md) legge urørte, godkjente Dependabot-oppdateringer i merge-køen. Den er avslått ved installasjon.
+[Kom i gang](#kom-i-gang) · [Velg profil](docs/oppsett.md) · [Tolk en vurdering](docs/agent.md) · [Sett opp automerge](docs/automerge.md) · [Oppgrader](docs/migrering.md)
 
-Vurdering, rettelser, validering og forhåndsvisning av automerge fungerer uten egen GitHub App. Aktiv automerge krever enten teamets app eller tilgang til [sentral automerge](docs/github-app.md). Fellestjenesten er klargjort for pilot og krever egen godkjenning og utrulling.
+## Slik fungerer det
+
+- **På forespørsel** kan du skrive `/dependenator` i en ny kommentar på en Dependabot-PR. Legg gjerne til et spørsmål om egen kode.
+- **Om natten** prioriteres mulige sikkerhetsrettelser og feil i CI. Kl. 03.23 og 05.23 på hverdager starter [nattjobben](docs/tidsplan.md) høyst én ny vurdering per kjøring.
+- **På dagtid** kan [automerge](docs/automerge.md) godkjenne urørte oppdateringer som oppfyller reglene, og legge dem i GitHubs merge-kø.
+
+> [!IMPORTANT]
+> **En vurdering kan endre kode og sette PR-en til utkast.** Gå gjennom diffen og sjekk at resultatet gjelder siste commit. Rettelser trenger menneskelig gjennomgang. Automerge er av som standard.
+
+Nattjobben hopper vanligvis over grønne patch- og minoroppdateringer som oppfyller versjonsreglene. [Prøv automerge i lesemodus](docs/automerge.md#prøv-lesemodus) for å se hvilke PR-er dere kan slippe å godkjenne selv. Lesemodus krever ingen appnøkkel og endrer ingen PR-er.
 
 ## Kom i gang
 
-Bruker dere eSyfos workflows for Dependabot i dag? Følg [direkte overgang](docs/migrering.md#direkte-overgang-fra-esyfo).
+Dere trenger Dependabot, GitHub Actions og tilgang til GitHub Copilot for agentiske arbeidsflyter. Les [hva som får lese og skrive i repoet](docs/sikkerhet.md) og [hva en vurdering koster](docs/tidsplan.md#forbruk). Dere trenger ingen egen GitHub App for vurdering og validering.
 
-Bruk Node.js 24 eller nyere, GitHub CLI og [gh-aw](https://github.github.com/gh-aw/setup/cli/) (testet med 1.2.2). Repoet trenger Dependabot, GitHub Actions og tilgang til GitHub Copilot for agentiske workflows. Les [sikkerhetskravene](docs/sikkerhet.md) og klon en gjennomgått versjon av [navikt/dependenator](https://github.com/navikt/dependenator) ved siden av appen. Kjør fra appens rot.
+### 1. Hent verktøyet
+
+Bruk Git, Node.js 24 eller nyere og innlogget [GitHub CLI](https://cli.github.com/). Installer [gh-aw](https://github.github.com/gh-aw/setup/cli/) hvis det mangler. Vi tester med versjon `v1.2.2`.
 
 ```sh
-node ../dependenator/bin/dependenator.mjs plan
+gh extension install github/gh-aw --pin v1.2.2
+```
+
+Kjør fra roten av apprepoet. Kommandoene henter siste uforanderlige [utgivelse](https://github.com/navikt/dependenator/releases) til en nabomappe. Har du allerede mappen, [velg versjon der](docs/migrering.md#velg-utgivelse).
+
+```sh
+tag=$(gh api repos/navikt/dependenator/releases/latest --jq 'select(.immutable == true) | .tag_name') &&
+  test -n "$tag" &&
+  git clone --depth 1 --branch "$tag" https://github.com/navikt/dependenator.git ../dependenator &&
+  git -C ../dependenator switch --detach "refs/tags/$tag" &&
+  node ../dependenator/bin/dependenator.mjs plan
+```
+
+### 2. Kontroller og opprett filene
+
+Stopp ved feil. Les planen. Stemmer profilen og testene med det dere kjører i CI? [Velg en annen profil](docs/oppsett.md#velg-profil) hvis forslaget ikke passer. Løs eventuelle [filkonflikter](docs/migrering.md#bytt-fra-en-annen-arbeidsflyt) før du fortsetter.
+
+```sh
 node ../dependenator/bin/dependenator.mjs init
 ```
 
-1. Kontroller testkommandoene fra `plan`. Første `init` viser manifestet og stopper for godkjenning. Sjekk kilder, versjoner og tilganger før du oppretter filene lokalt.
+Første gang stopper `init` normalt ved «Kontroller endringene i gh-aw-manifestet». Gå gjennom kilder, versjoner og tilganger. Når du godtar dem, gjenta kommandoen med samme valg og `--approve`.
 
-   ```sh
-   node ../dependenator/bin/dependenator.mjs init --approve
-   node ../dependenator/bin/dependenator.mjs check
-   ```
-2. Opprett etiketten med `gh label create dependenator --color 17653A` hvis den mangler. Legg følgende under den aktuelle `github-actions`-oppføringen i `.github/dependabot.yml`. Behold eksisterende unntak og fjern linjer for workflows du ikke installerer.
+```sh
+node ../dependenator/bin/dependenator.mjs init --approve &&
+  node ../dependenator/bin/dependenator.mjs check
+```
 
-   ```yaml
-   exclude-paths:
-     - ".github/workflows/dependenator.lock.yml"
-     - ".github/workflows/dependency-validation.yaml"
-     - ".github/workflows/dependenator-automerge.yaml"
-   ```
+Vil dere starte med bare manuelle bestillinger? Legg til `--no-nightly` på `plan` og begge `init`-kommandoene. Dere kan [slå på nattkjøring senere](docs/tidsplan.md#endre-nattkjøringen).
 
-3. Gjennomgå endringene i én PR. Når de er på standardbranchen, skriv `/dependenator` i en åpen Dependabot-PR. Kontroller at kommentaren viser riktig commit og resultat før du godkjenner.
+### 3. Send én PR og prøv kommandoen
 
-**Standardvalg** er Opus 5.5, inntil én ny vurdering per kjøring kl. 03.23 og 05.23 på hverdager (norsk tid) og ingen endringer i Nais-manifester. Legg til `--no-nightly` i begge `init`-kommandoene for kun manuelle vurderinger. Modellen og kredittgrensene er felles.
+Opprett etiketten `dependenator` med `gh label create dependenator --color 17653A` hvis den mangler. [Unnta de genererte filene fra Dependabot](docs/oppsett.md#unnta-genererte-filer). Gjennomgå alle nye og endrede filer i `.github/` i én PR.
 
-La Dependabot sjekke ordinære versjoner før nattjobbene. Se [anbefalt tidsplan og varsler uten PR](docs/tidsplan.md). Kjør `node ../dependenator/bin/dependenator.mjs alerts navikt/repo` lokalt med eksisterende lesetilgang til Security.
+Når oppsettet er flettet, skriv en ny kommentar på en åpen Dependabot-PR som du har skrivetilgang til.
 
-[Profiler, forbruk og feilsøking](docs/agent.md) · [Automerge](docs/automerge.md) · [Bytte fra eSyfo og oppgradere](docs/migrering.md) · [Utvikling og test](docs/utvikling.md) · [Meld sikkerhetsfeil](SECURITY.md)
+```text
+/dependenator Sjekk om vi bruker API-et som er endret. Vis hvor det brukes og hvilke tester som dekker det.
+```
+
+Se etter en kommentar fra `github-actions[bot]`. For profiler med validering oppdateres den med resultatet for en bestemt commit. [Slik leser du kommentaren og følger opp feil](docs/agent.md).
+
+---
+
+[Oppsett og kommandoer](docs/oppsett.md) · [Tidsplan og sikkerhetsvarsler](docs/tidsplan.md) · [Sikkerhet](docs/sikkerhet.md) · [Meld sårbarhet](SECURITY.md) · [Utvikling og utgivelser](docs/utvikling.md)
