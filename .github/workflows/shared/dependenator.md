@@ -1097,7 +1097,7 @@ jobs:
             const previous = lines[0]?.startsWith(prefix) && lines.includes(end)
             const missing = !comment || lines[0] === fallback || (previous && lines[1] === fallback)
             const analysis = (previous ? lines.slice(lines.indexOf(end) + 1) : lines).filter(l =>
-              l !== title && !/^\s*\*\*Endret av Dependenator\b/i.test(l) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
+              l !== title && !/\*\*Endret av Dependenator:?\*\*/i.test(l) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
             let message
             if (!confirmed) {
               message = '**Ikke start CI.** Lockfila er ikke bekreftet på `' + HEAD_SHA + '`. Kjør de feilede jobbene på nytt eller kontroller lockfila manuelt.'
@@ -1186,7 +1186,7 @@ jobs:
               }
               // Vis én konklusjon. Rapporten bekrefter fortsatt den opprinnelige vurderingslinjen.
               const verdicts = ['**Vurdering:** Klar for review etter grønn validering.', '**Vurdering:** Trenger manuell oppfølging.']
-              return lines.filter(line => !/^\s*\*\*Endret av Dependenator\b/i.test(line) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|uten-analyse))/.test(line.trimStart()))
+              return lines.filter(line => !/\*\*Endret av Dependenator:?\*\*/i.test(line) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|uten-analyse))/.test(line.trimStart()))
                 .map((line, i, all) => verdicts.includes(line) && (all[i - 1] !== '<!--' || all[i + 1] !== '-->')
                   ? '<!--\n' + line + '\n-->' : line).join('\n').trim()
             }
@@ -1421,7 +1421,7 @@ jobs:
               body = comment.body.trimEnd()
             } else if (comment && !comment.body.startsWith(fallback + '\n')) {
               const analysis = comment.body.split('\n').filter(l =>
-                l !== title && !/^\s*\*\*Endret av Dependenator\b/i.test(l) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
+                l !== title && !/\*\*Endret av Dependenator:?\*\*/i.test(l) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
               body = title + '\n\n' + unchanged + '\n\n' + analysis
             } else if (scheduled && !retry && process.env.ACTIVATION_RESULT === 'failure' &&
                        AGENT_RESULT === 'skipped' && NIGHT_RESULT === 'skipped') {

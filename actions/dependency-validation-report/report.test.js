@@ -160,7 +160,8 @@ test('reports exactly one field across retries, including a late conflict and a 
     await f.invoke()
     assert.equal(f.comment.body.match(/Endret av Dependenator/g)?.length, 1)
     assert.match(f.comment.body, /har konflikt.*\n[\s\S]*pnpm-lock\.yaml/)
-    assert.doesNotMatch(f.comment.body, /bogus|venter$/m)
+    assert.doesNotMatch(f.comment.body, /bogus/)
+    assert.doesNotMatch(f.comment.body, /venter$/m)
     assert.ok(f.comment.body.endsWith('<!-- dependenator-head ' + other + ' -->'))
   }
 })

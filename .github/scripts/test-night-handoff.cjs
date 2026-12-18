@@ -67,7 +67,7 @@ test('en endret major valideres først på siste lockfilcommit', async () => {
   const f = setup()
   Object.assign(f.env, { PUSH_REQUESTED: 'true', PUSHED: pushed, FINAL: final, TREE: '4'.repeat(40), LOCK_RESULT: 'success' })
   f.pr.head.sha = final
-  f.analysis.body += '\n**Endret av Dependenator** · Fabrikkert filnavn'
+  f.analysis.body += '\n- **Endret av Dependenator:** Fabrikkert filnavn'
   await f.run()
   assert.equal(f.dispatches[0].inputs['head-sha'], final)
   assert.equal(f.analysis.body.match(/Endret av Dependenator/g).length, 1)
