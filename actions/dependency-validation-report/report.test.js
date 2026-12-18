@@ -1,6 +1,6 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { report, summary, updateBody } = require('./report')
+const { assessment, report, summary, updateBody } = require('./report')
 
 const sha = 'a'.repeat(40)
 const other = 'b'.repeat(40)
@@ -74,6 +74,92 @@ test('failed or missing results, wrong SHA or a manual verdict stay draft even a
     assert.doesNotMatch(f.comment.body, /✅ \*\*Klar for review/)
     assert.match(f.comment.body, /Trenger manuell oppfølging|Valideringen er ufullstendig|Commit ikke bekreftet/)
   }
+})
+
+function failedScan() {
+  const f = fixture({ draft: false })
+  f.context.sha = 'c'.repeat(40)
+  Object.assign(f.env, { PROFILE: 'gradle', GITHUB_RUN_ATTEMPT: '2', VALIDATION_RESULT: 'failure', SCAN_RESULT: 'failure' })
+  const job = (revision, id) => ({
+    name: `validate / Sammenlign CodeQL (${revision}, java-kotlin)`, id, run_id: 102, run_attempt: 2,
+    head_sha: f.context.sha, status: 'completed', conclusion: 'failure', html_url: 'https://invalid.example/',
+    steps: [{ name: 'Bygg testklasser for CodeQL', status: 'completed', conclusion: 'failure' }],
+  })
+  const base = job('base', 45)
+  const head = job('head', 46)
+  const data = { total_count: 2, jobs: [head, base] }
+  const publisher = f.github.request
+  const requests = []
+  f.github.request = async (route, args) => {
+    if (args.job_id) return publisher(route, args)
+    requests.push([route, args])
+    if (data.error) throw data.error
+    return { data }
+  }
+  return { ...f, requests, data, base, head }
+}
+
+test('paired CodeQL failures link the two jobs in the current attempt and keep the PR in draft', async () => {
+  const f = failedScan()
+  await f.invoke()
+  assert.deepEqual(f.requests, [['GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs',
+    { ...f.context.repo, run_id: 102, attempt_number: 2, per_page: 100 }]])
+  assert.deepEqual(f.writes, ['comment', 'draft'])
+  const body = f.comment.body
+  assert.match(body, /Valideringen er ufullstendig.*CodeQL-jobbene feilet/)
+  assert.ok(body.includes('**Java/Kotlin** · [Felles stamfar](https://github.com/navikt/test/actions/runs/102/job/45) · [PR-commit](https://github.com/navikt/test/actions/runs/102/job/46)'))
+  assert.match(body, /Begge stoppet under `\.\/gradlew testClasses`.*Kotlin-versjonen/)
+  assert.match(body, /Feilene kan ha ulike årsaker/)
+  assert.match(body, /Code Scanning \| ⚠️ feilet/)
+  assert.doesNotMatch(body, /invalid[.]example|✅ \*\*Klar for review/)
+  assert.ok(body.endsWith(`<!-- dependenator-head ${sha} -->`))
+
+  Object.assign(f.env, { GITHUB_RUN_ATTEMPT: '3', VALIDATION_RESULT: 'success', SCAN_RESULT: 'success' })
+  await f.invoke()
+  assert.equal(f.requests.length, 1)
+  assert.deepEqual(f.writes, ['comment', 'draft', 'comment', 'ready'])
+  assert.doesNotMatch(f.comment.body, /CodeQL-jobbene feilet|testClasses|job\/45/)
+})
+
+test('each language needs its own failure pair, and the Gradle hint needs both failed steps', async () => {
+  const f = failedScan()
+  f.env.PROFILE = 'pnpm'
+  f.head.steps[0].conclusion = 'success'
+  for (const language of ['actions', 'javascript-typescript']) {
+    for (const job of [f.base, f.head]) {
+      f.data.jobs.push({ ...job, name: job.name.replace('java-kotlin', language), id: 100 + f.data.jobs.length })
+    }
+  }
+  f.data.total_count = f.data.jobs.length
+  await f.invoke()
+  for (const label of ['Java/Kotlin', 'JavaScript/TypeScript', 'GitHub Actions']) assert.ok(f.comment.body.includes('**' + label + '**'))
+  assert.doesNotMatch(f.comment.body, /testClasses|Kotlin-versjonen/)
+})
+
+test('incomplete, unrelated or ambiguous job data leaves the generic failure intact', async () => {
+  for (const mutate of [
+    f => { f.base.run_id++ }, f => { f.head.run_attempt-- }, f => { f.head.head_sha = sha },
+    f => { f.base.id = f.head.id }, f => { f.head.id = '99) [url](https://invalid.example/' },
+    f => { f.base.status = 'in_progress' }, f => { f.head.conclusion = 'cancelled' }, f => { f.base.conclusion = 'success' },
+    f => { f.base.name = f.base.name.replace('java-kotlin', 'actions') }, f => { f.head.name += ' invalid.example' },
+    f => { f.data.total_count++ }, f => { f.data.jobs.push(f.base); f.data.total_count++ },
+    f => { f.data.error = Error('invalid.example') },
+  ]) {
+    const f = failedScan()
+    mutate(f)
+    await f.invoke()
+    assert.deepEqual(f.writes, ['comment', 'draft'])
+    assert.match(f.comment.body, /Valideringen er ufullstendig.*Åpne kjøringen/)
+    assert.doesNotMatch(f.comment.body, /CodeQL-jobbene feilet|invalid[.]example|testClasses/)
+  }
+})
+
+test('an unconfirmed PR commit never gets a CodeQL comparison', async () => {
+  const f = failedScan()
+  f.env.VALIDATED_HEAD = other
+  await f.invoke()
+  assert.deepEqual(f.requests, [])
+  assert.match(f.comment.body, /Commit ikke bekreftet/)
 })
 
 test('files for a different PR, author, workflow or analysis run do not change status', async () => {
@@ -224,4 +310,73 @@ test('links only to one waiting PR run for the expected head, using the reposito
     assert.equal(f.comment.body.includes('[kjøringen i Actions](https://github.com/navikt/test/actions/runs/234)'), linked)
     assert.doesNotMatch(f.comment.body, /invalid[.]example/)
   }
+})
+
+const { refresh } = require('./stale')
+
+function moved({ initial = sha, head = other } = {}) {
+  const f = fixture({ initial, head })
+  f.pull.head.sha = head
+  f.analysisRun.status = 'completed'
+  f.github.paginate = async () => [structuredClone(f.comment)]
+  f.refresh = () => refresh({ github: f.github, ...f.context.repo, pull_number: 17 }, f.pull, f.context.payload.repository)
+  return f
+}
+
+test('warn in the existing assessment after a rebase, preserving the handoff and last line', async () => {
+  const f = moved()
+  const original = f.comment.body
+  await f.refresh()
+  assert.match(f.comment.body, /Vurderingen gjelder en eldre commit/)
+  assert.ok(f.comment.body.endsWith(original))
+  assert.ok(assessment(f.comment, f.pull, f.env, f.context.payload.repository))
+  await f.refresh()
+  assert.deepEqual(f.writes, ['comment'])
+  f.pull.head.sha = 'c'.repeat(40)
+  await f.refresh()
+  assert.equal(f.comment.body.match(/dependenator-stale/g).length, 1)
+  assert.ok(f.comment.body.includes('cccccccccccc'))
+  f.pull.head.sha = sha
+  await f.refresh()
+  assert.equal(f.comment.body, original)
+})
+
+test('the final tested commit takes precedence over the initial commit, including a lockfile push', async () => {
+  const f = moved({ initial: other, head: sha })
+  await f.refresh()
+  assert.deepEqual(f.writes, [])
+  f.pull.head.sha = other
+  await f.refresh()
+  assert.match(f.comment.body, /Resultatet under gjelder .aaaaaaaaaaaa/)
+})
+
+test('manual reports use the final CI marker and retain the last line', async () => {
+  const f = moved({ initial: other, head: sha })
+  f.comment.body = f.comment.body.replace('<!-- dependency-validation 100 ' + sha + ' ready -->', '<!-- dependenator-ci 100 ' + sha + ' -->')
+  await f.refresh()
+  assert.deepEqual(f.writes, [])
+  f.pull.head.sha = other
+  await f.refresh()
+  assert.ok(f.comment.body.endsWith('<!-- dependenator-head ' + other + ' -->'))
+  assert.deepEqual(f.writes, ['comment'])
+})
+
+test('skip ambiguous, foreign or concurrently changed assessments', async () => {
+  for (const change of [
+    f => { f.comment.performed_via_github_app.id++ },
+    f => { f.comment.issue_url += '0' },
+    f => { f.analysisRun.status = 'in_progress' },
+    f => { f.comment.body = '<!-- dependency-validation 105 ' + sha + ' ready -->\n' + f.comment.body },
+    f => { f.github.rest.pulls.get = async () => ({ data: { ...f.pull, state: 'closed' } }) },
+    f => { f.github.rest.issues.getComment = async () => ({ data: { ...f.comment, body: 'new report' } }) },
+  ]) {
+    const f = moved()
+    change(f)
+    await f.refresh()
+    assert.deepEqual(f.writes, [])
+  }
+  const f = moved()
+  f.job.name = 'other'
+  await assert.rejects(f.refresh(), /bekrefte jobben/)
+  assert.deepEqual(f.writes, [])
 })

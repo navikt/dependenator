@@ -319,7 +319,7 @@ function isDependabotPullRequest(pull) {
 
 // Runs with GITHUB_TOKEN and never approves. The output lists each pull request
 // that is ready to merge, bound to the head commit that passed every gate.
-async function findMergeCandidates({ github, context, core, now = new Date(), expectedSlug, preview = false, wait = pause }) {
+async function findMergeCandidates({ github, context, core, now = new Date(), expectedSlug, preview = false, wait = pause, refreshReports = false }) {
   const approver = preview ? null : approverLogin(expectedSlug)
   const { owner, repo } = context.repo
   const windowOpen = preview || isMergeWindowOpen(now)
@@ -346,7 +346,12 @@ async function findMergeCandidates({ github, context, core, now = new Date(), ex
       core.warning(`PR #${number}: evaluation failed: ${error.message}`)
     }
   }
-  for (const pull of pulls.filter(isDependabotPullRequest)) await inspect(pull.number)
+  for (const pull of pulls.filter(isDependabotPullRequest)) {
+    await inspect(pull.number)
+    if (refreshReports && !preview && hasDependenatorLabel(pull)) {
+      await refreshReport({ github, owner, repo, pull_number: pull.number }, pull, context.payload?.repository, core)
+    }
+  }
   // GitHub recomputes mergeability asynchronously after a base change. In preview,
   // wait once for the whole batch, then repeat all gates against the original head.
   if (pending.length) {
@@ -779,6 +784,12 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
     return
   }
   const fromSelector = context.eventName === 'schedule' || context.actor === GITHUB_ACTIONS_LOGIN
+  const retryRequest = context.payload?.inputs?.retry || ''
+  if (retryRequest && (!allowQueue || context.eventName !== 'workflow_dispatch' || !fromSelector ||
+      instruction || !requested || !Number.isSafeInteger(context.runId) ||
+      typeof retryRequest !== 'string' || !/^[1-9]\d*:[1-9]\d*:[a-f0-9]{40}$/.test(retryRequest))) {
+    return core.setFailed('Bare nattkjøringen kan prøve en avbrutt aktivering på nytt.')
+  }
   // Only a scheduled run may select a new item. Dispatches always name one PR.
   if (!requested && (!allowQueue || context.eventName !== 'schedule' || instruction)) {
     return core.setFailed('Oppgi et PR-nummer. Bare den aktiverte tidsplanen kan starte køen.')
@@ -795,7 +806,7 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
   if (!requested) {
     const open = (await github.paginate(github.rest.pulls.list, { owner, repo, state: 'open', sort: 'created', direction: 'asc', per_page: 100 }))
       .filter((pull) => pull.user?.login === DEPENDABOT_LOGIN)
-    const resets = await maintainAnalysedPullRequests({ github, core, owner, repo, defaultBranch, pulls: open, wait, now })
+    const resets = await maintainAnalysedPullRequests({ github, core, owner, repo, defaultBranch, pulls: open, wait, now, repository: context.payload?.repository })
     if (resets.length > 0) core.setOutput('resets', JSON.stringify(resets))
     numbers = open.map((pull) => pull.number)
   }
@@ -803,11 +814,12 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
   for (const number of numbers) {
     const api = { github, owner, repo, pull_number: number }
     const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number: number })
-    // A team member asked for this run with /dependenator, so the PR qualifies
-    // even when the agent has handled it before.
-    const { reason, trigger, detail, reviewId, previousFix } = instruction
+    if (retryRequest && !retryRequest.endsWith(':' + pull.head.sha)) return core.info('PR-en har flyttet seg.')
+    // Only explicit instructions can bypass a previous assessment. A retry
+    // must qualify under the same policy as the original scheduled analysis.
+    const { reason, trigger, detail, reviewId, previousFix, workflow, retry } = instruction
       ? await assessInstructedPullRequest({ api, pull, defaultBranch })
-      : await assessDependenatorCandidate({ api, pull, defaultBranch, wait })
+      : await assessDependenatorCandidate({ api, pull, defaultBranch, wait, allowRetry: !requested || Boolean(retryRequest) })
     if (reason) {
       core.info(`PR #${number} hoppes over: ${reason}.`)
       continue
@@ -816,10 +828,17 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
       // Hints affect queue order only. They never grant approval or bypass CI.
       const security = pull.labels?.some(label => /^(?:security|security[- ]update|sikkerhet)$/i.test(label.name)) ||
         pull.body?.includes('You can disable automated security fix PRs for this repo')
+      if (!security && workflow) {
+        const { reportUnchangedWorkflow } = require('./selector/unchanged-workflow.js')
+        if (await reportUnchangedWorkflow({ api, pull, workflow, core })) continue
+      }
       const rank = security ? 0 : trigger === RED_TRIGGER || previousFix ? 1 : 2
-      if (!selected || rank < selected.rank) selected = { number, rank, trigger, detail }
+      if (!selected || rank < selected.rank) selected = { number, rank, trigger, detail, retry }
       if (rank === 0) break
       continue
+    }
+    if (retryRequest && (retry?.key !== retryRequest || !await retry.consume(context.runId))) {
+      return core.info('Forrige aktiveringsfeil kunne ikke bekreftes eller er allerede fulgt opp.')
     }
     core.info(`PR #${number} kvalifiserer på commit ${pull.head.sha} (${trigger}; ${detail}).`)
     core.setOutput('pr_number', String(number))
@@ -831,17 +850,18 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
     return
   }
   if (!selected) return core.info('Ingen Dependabot-PR kvalifiserer.')
-  const { number, trigger, detail } = selected
+  const { number, trigger, detail, retry } = selected
   core.info(`PR #${number} kvalifiserer (${trigger}; ${detail}). Starter workflowen for den.`)
   await github.rest.actions.createWorkflowDispatch({
-    owner, repo, workflow_id: workflowFile, ref: defaultBranch, inputs: { 'pr-number': String(number) },
+    owner, repo, workflow_id: workflowFile, ref: defaultBranch,
+    inputs: { 'pr-number': String(number), ...(retry && { retry: retry.key }) },
   })
 }
 
 const LOST_FIX_TRIGGER = 'Dependabot har laget PR-en på nytt uten den tidligere rettelsen'
 const REBASED_TRIGGER = 'Dependabot har rebaset PR-en etter forrige vurdering, som ikke gjorde den klar for review'
 
-async function assessDependenatorCandidate({ api, pull, defaultBranch, wait = pause }) {
+async function assessDependenatorCandidate({ api, pull, defaultBranch, wait = pause, allowRetry = false }) {
   // In automatic mode an analysed PR stays a draft until the validation has
   // passed, so the label decides whether a draft can be analysed again.
   const labelled = hasDependenatorLabel(pull)
@@ -861,9 +881,11 @@ async function assessDependenatorCandidate({ api, pull, defaultBranch, wait = pa
   }
   let previousFix = null
   let rebased = false
+  let retry
   if (labelled) {
-    const analysed = await assessAnalysedPullRequest({ api, pull, head })
+    const analysed = await assessAnalysedPullRequest({ api, pull, head, allowRetry })
     if (analysed.reason) return { reason: analysed.reason }
+    retry = analysed.retry
     previousFix = analysed.previousFix ?? null
     rebased = Boolean(analysed.rebased)
     // After a reset the PR keeps its conflict until Dependabot rebases it. An
@@ -888,13 +910,23 @@ async function assessDependenatorCandidate({ api, pull, defaultBranch, wait = pa
     if (summarizeChecks(checks).state !== 'success') return { reason: 'venter på at CI blir ferdig etter rebasen' }
   }
   const policy = await updatePolicy(api, pull, head)
-  // Automerge skips drafts, so a rebased draft needs a new assessment also
-  // when the policy would allow automerge.
-  if (!redCi && policy.automerge && !previousFix && !rebased) return { reason: `oppdateringen oppfyller versjonsreglene for automerge (${policy.reason})` }
+  // Automerge skips drafts. A retry still needs to finish the assessment if
+  // the failing PR check turned green after validated made the PR a draft.
+  if (!redCi && policy.automerge && !previousFix && !rebased && !(retry && pull.draft)) {
+    return { reason: `oppdateringen oppfyller versjonsreglene for automerge (${policy.reason})` }
+  }
   if (!(await confirmedPush(api, pull.head, DEPENDABOT_LOGIN))) {
     return { reason: 'kan ikke bekrefte at Dependabot satte siste commit' }
   }
   const reviewIds = await findCopilotReviewsOfUpdate({ api, pull, head })
+  // Only the nightly selector uses this hint. The approval policy stays closed
+  // for updates from either workflow repository, even for identical files.
+  let workflow
+  if (!labelled && !reviewIds.length && !policy.automerge && pull.head.ref.startsWith('dependabot/github_actions/') &&
+      summarizeChecks(checks).state === 'success') {
+    const dependencies = parseUpdatedDependencies(head.commit.message)
+    if (dependencies?.length === 1 && isSelf(dependencies[0].name)) workflow = dependencies[0]
+  }
   // The trigger goes into the agent's prompt. It is a fixed text, because the
   // policy reason quotes the commit message, which is upstream data.
   let trigger = 'oppdateringen krever menneskelig vurdering'
@@ -904,6 +936,8 @@ async function assessDependenatorCandidate({ api, pull, defaultBranch, wait = pa
   return {
     trigger,
     detail: policy.reason,
+    workflow,
+    retry,
     reviewId: reviewIds.length > 0 ? Math.max(...reviewIds) : null,
     previousFix,
   }
@@ -915,7 +949,7 @@ function hasDependenatorLabel(pull) {
 
 // finalize marks the analysis comment with the head it analysed. A PR with the
 // label is analysed again only when Dependabot has changed the update since,
-// or when Dependabot has replaced the agent's fix with a commit of its own.
+// replaced a fix, or the earlier activation failed before the agent started.
 // Only a marker that is the whole last non-blank line counts, the same rule as
 // in finalize. The agent writes the text above it, so other markers are not trusted.
 const ANALYSED_HEAD = /^<!-- dependenator-head ([0-9a-f]{40}) -->$/
@@ -975,9 +1009,15 @@ async function lostFix(api, analysis) {
   return null
 }
 
-async function assessAnalysedPullRequest({ api, pull, head }) {
+async function assessAnalysedPullRequest({ api, pull, head, allowRetry }) {
   const analyses = await listAnalyses(api)
   const analysis = analyses.at(-1)
+  if (allowRetry && analysis?.sha === head.sha && analysis.body.includes('<!-- dependenator-aktivering ') &&
+      analyses.filter(item => item.sha === head.sha).length === 1) {
+    const { activationRetry } = require('./selector/activation-failure.js')
+    const retry = await activationRetry(api, pull, analysis)
+    if (retry) return { retry }
+  }
   if (!analysis || analysis.sha === head.sha) return { reason: 'har allerede etiketten dependenator' }
   const previousFix = await lostFix(api, latestHandoff(analyses))
   if (previousFix) return { previousFix }
@@ -1034,17 +1074,29 @@ async function readWithMergeability({ github, owner, repo, pull_number }, wait) 
   }
 }
 
+// Only the selector and the active repository workflow call this helper.
+// The central service and read-only preview do not write comments.
+async function refreshReport(api, pull, repository, core) {
+  if (!repository || !hasDependenatorLabel(pull)) return
+  try {
+    await require('../dependency-validation-report/stale').refresh(api, pull, repository)
+  } catch {
+    core.warning(`PR #${api.pull_number}: Kunne ikke kontrollere om vurderingen gjelder siste commit.`)
+  }
+}
+
 // Runs in the scheduled selection, before any AI. Keeps analysed PRs moving
 // without a new analysis. A failure on one PR is a warning, so it does not stop
 // the selection. Returns the PRs that the job reset_conflicts should set back
 // to Dependabot's commit, because the selector has no write access to code.
-async function maintainAnalysedPullRequests({ github, core, owner, repo, defaultBranch, pulls, wait, now = new Date() }) {
+async function maintainAnalysedPullRequests({ github, core, owner, repo, defaultBranch, pulls, wait, repository, now = new Date() }) {
   const resets = []
   for (const listed of pulls.filter(hasDependenatorLabel)) {
     const api = { github, owner, repo, pull_number: listed.number }
     try {
       const pull = await readWithMergeability(api, wait)
       if (dependenatorPullRequestProblem(pull, defaultBranch, { allowDraft: true })) continue
+      await refreshReport(api, pull, repository, core)
       if (pull.mergeable_state === 'dirty') {
         const reset = await handleConflict({ api, core, pull, defaultBranch, now })
         if (reset && resets.length < MAX_RESETS) resets.push(reset)

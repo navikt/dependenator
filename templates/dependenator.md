@@ -19,6 +19,10 @@ on:
         description: Valgfri instruks til denne vurderingen.
         required: false
         type: string
+      retry:
+        description: Reservert for nattkjøringen. La feltet stå tomt.
+        required: false
+        type: string
   # The selector checks comment authors. Self-dispatch uses the Actions bot.
   roles: all
   reaction: none

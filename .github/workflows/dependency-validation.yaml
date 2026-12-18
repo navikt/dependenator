@@ -225,6 +225,7 @@ jobs:
         run: bash "$SCRIPTS/smoke-demo.sh"
 
   scan:
+    # Rapporten bruker jobbnavnet med matriseverdiene og navnet på Gradle-steget.
     name: Sammenlign CodeQL
     needs: select
     if: needs.select.outputs.native == 'absent'
@@ -266,7 +267,8 @@ jobs:
           tools: linked
           config: '{"name":"Dependency update validation"}'
           dependency-caching: false
-      - if: matrix.language == 'java-kotlin'
+      - name: Bygg testklasser for CodeQL
+        if: matrix.language == 'java-kotlin'
         working-directory: ${{ inputs.gradle-directory || '.' }}
         # Standardheapen kan gi
         # OutOfMemoryError i compileKotlin når CodeQL trekker ut koden.

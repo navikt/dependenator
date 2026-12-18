@@ -7,6 +7,18 @@ const path = require('node:path')
 
 const sha = 'a'.repeat(40)
 
+test('the workflow keeps the matrix and step names used to link failed CodeQL jobs', () => {
+  const jobs = file => JSON.parse(execFileSync('ruby', ['-rjson', '-ryaml', '-e',
+    'puts JSON.generate(YAML.safe_load(File.read(ARGV[0])).fetch("jobs"))', path.join(__dirname, file)]))
+  const caller = jobs('../../../templates/dependency-validation.yaml').validate
+  assert.equal(caller.name ?? 'validate', 'validate')
+  const scan = jobs('../../workflows/dependency-validation.yaml').scan
+  assert.equal(scan.name, 'Sammenlign CodeQL')
+  assert.deepEqual(Object.keys(scan.strategy.matrix), ['revision', 'language'])
+  assert.deepEqual(scan.strategy.matrix.revision, ['base', 'head'])
+  assert.match(scan.steps.find(step => step.name === 'Bygg testklasser for CodeQL').run, /^\.\/gradlew testClasses\b/)
+})
+
 // Runs the script with a gh that answers with the given check runs.
 function classify(checkRuns) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'code-scanning-'))
