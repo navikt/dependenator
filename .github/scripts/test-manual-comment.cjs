@@ -64,6 +64,8 @@ test('en bekreftet lockfil ved omkjøring erstatter advarselen i samme kommentar
   await f.ci()
   await f.finalize()
   assert.match(f.assessment.body, /Ikke start CI/)
+  assert.match(f.assessment.body, /Endringene kunne ikke bekreftes/)
+  assert.doesNotMatch(f.assessment.body, /Se rettelsen/)
   assert.deepEqual(f.writes, ['edit'])
   Object.assign(f.env, { FINAL: final, FOLLOW_UP_RESULT: 'success', CI_START: 'empty-commit' })
   f.pr.head.sha = final
@@ -73,7 +75,8 @@ test('en bekreftet lockfil ved omkjøring erstatter advarselen i samme kommentar
   assert.doesNotMatch(f.assessment.body, /Ikke start CI/)
   assert.match(f.assessment.body, /git commit --allow-empty/)
   assert.match(f.assessment.body, /pnpm-lock\.yaml/)
-  assert.ok(f.assessment.body.includes(final))
+  assert.ok(f.assessment.body.includes('/compare/' + initial + '...' + final))
+  assert.equal(f.assessment.body.match(/Endret av Dependenator/g).length, 1)
   assert.equal(f.writes.at(-1), 'label')
 })
 
@@ -105,6 +108,7 @@ test('manglende analyse gir én reserve også når jobbene kjøres om igjen', as
     assert.match(f.comments[0].body, /dependenator\.png/)
     assert.match(f.comments[0].body, push ? /Vurderingen mangler/ : /Ingen endringer ble pushet/)
     assert.ok(f.comments[0].body.endsWith(marker))
+    assert.equal(f.comments[0].body.match(/Endret av Dependenator/g).length, 1)
   }
 })
 
@@ -117,6 +121,8 @@ test('uten push beholdes analysen og samme logo uten CI-instruks', async () => {
   assert.match(f.assessment.body, /Vurderingen\./)
   assert.equal(f.assessment.body.match(/dependenator\.png/g).length, 1)
   assert.doesNotMatch(f.assessment.body, /Start CI/)
+  assert.equal(f.assessment.body.match(/Endret av Dependenator/g).length, 1)
+  assert.match(f.assessment.body, /Ingen endringer i denne vurderingen/)
   assert.ok(f.assessment.body.endsWith(marker))
 })
 

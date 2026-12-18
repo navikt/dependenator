@@ -149,7 +149,7 @@ class AgentInstallTest < Minitest::Test
     upload = ACTION.find { |step| step["id"] == "tools" }
     assert_equal "${{ steps.collect.outputs.dir }}", upload.fetch("with").fetch("path")
     assert_equal %w[advisories.js check-pnpm-config.rb ci-evidence.py flyway-notes.py frozen-pnpm.cjs install-pnpm.sh lockfile.sh manifests.js node-version.js
-                    package-json.js prefetch-pnpm.sh registry-packages.rb related-prs.js],
+                    package-json.js pnpm-override-lock.rb pnpm-override.js pnpm-override.rb prefetch-pnpm.sh registry-packages.rb related-prs.js],
                  Dir.children(File.join(@root, "dependenator-tools")).sort
 
     @env["HEAD_SHA"] = @env.fetch("GITHUB_SHA")
@@ -340,6 +340,69 @@ class AgentInstallTest < Minitest::Test
   def test_pnpm_rejects_configuration_changes_before_prefetch
     pnpm_fixture(".npmrc" => "registry=https://example.invalid/\n")
     assert_includes install, "Kunne ikke kontrollere pnpm-oppsettet."
+    refute File.exist?(File.join(@root, "calls"))
+  end
+
+  def test_pnpm_overlays_the_verified_override_only_for_the_tokenless_install
+    git("rm", "-q", "package-lock.json")
+    workspace = File.join(@repo, "pnpm-workspace.yaml")
+    %w[1.0.0 1.0.1].each do |version|
+      File.write(File.join(@repo, "package.json"), %({"packageManager":"pnpm@12.29.0","dependencies":{"example":"#{version}"}}))
+      File.write(workspace, "overrides:\n  example: #{version}\n")
+      File.write(File.join(@repo, "pnpm-lock.yaml"), <<~YAML)
+        lockfileVersion: '9.0'
+        overrides: {example: #{version}}
+        importers:
+          .:
+            dependencies:
+              example: {specifier: #{version}, version: #{version}}
+        packages:
+          example@#{version}: {resolution: {integrity: sha512-fixture}}
+        snapshots:
+          example@#{version}: {}
+      YAML
+      git("add", ".")
+      git("commit", "-qm", "Pin example #{version}")
+      if version == "1.0.0"
+        @env["GITHUB_SHA"] = git("rev-parse", "HEAD")
+        git("switch", "-qC", @env.fetch("HEAD_REF"))
+      end
+    end
+    @env["HEAD_SHA"] = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    File.write(File.join(@root, "bin", "pnpm"), <<~'SH')
+      #!/bin/bash
+      set -eu
+      [ -z "${NPM_AUTH_TOKEN:-}${GH_TOKEN:-}${GITHUB_TOKEN:-}${NODE_AUTH_TOKEN:-}" ]
+      [ "$*" = 'install --frozen-lockfile --ignore-scripts --ignore-pnpmfile' ]
+      for path in package.json pnpm-workspace.yaml pnpm-lock.yaml; do
+        [ "$(git hash-object --no-filters -- "$path")" = "$(git rev-parse "$HEAD_SHA:$path")" ]
+      done
+      echo frozen >> "$RUNNER_TEMP/calls"
+    SH
+    refute_includes install, "::warning::"
+    assert_equal ["frozen"], File.readlines(File.join(@root, "calls"), chomp: true)
+    assert_equal "", git("status", "--porcelain")
+    assert_includes File.read(workspace), "1.0.0"
+  end
+
+  def test_pre_agent_can_investigate_a_stale_pin_without_a_registry_token
+    git("rm", "-q", "package-lock.json")
+    File.write(File.join(@repo, "pnpm-workspace.yaml"), "overrides:\n  example: 1.0.0\n")
+    File.write(File.join(@repo, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\noverrides: {example: 1.0.0}\npackages: {}\n")
+    manifest = File.join(@repo, "package.json")
+    File.write(manifest, '{"packageManager":"pnpm@12.29.0","devDependencies":{"example":"1.0.0"}}')
+    git("add", ".")
+    git("commit", "-qm", "Pinned example")
+    @env["GITHUB_SHA"] = git("rev-parse", "HEAD")
+    git("switch", "-qC", @env.fetch("HEAD_REF"))
+    File.write(manifest, File.read(manifest).sub("1.0.0", "1.0.1"))
+    git("commit", "-qam", "Update example")
+    @env["HEAD_SHA"] = git("rev-parse", "HEAD")
+    git("switch", "-q", "main")
+    @env["BASE_SHA"] = @env.fetch("GITHUB_SHA")
+    assert_equal "pnpm", step_output(INPUTS)["tool"]
+    assert_equal "package.json\n", File.read(File.join(@root, "validation-manifests"))
     refute File.exist?(File.join(@root, "calls"))
   end
 

@@ -58,6 +58,7 @@ test('en uendret major får en validering på vurdert head og én kommentar', as
   assert.equal(ref, 'main')
   assert.deepEqual({...inputs}, { 'pr-number': '9', 'head-sha': initial, 'analysis-run': '70', 'comment-id': '11' })
   assert.match(f.analysis.body, /Ingen kodeendring trengs/)
+  assert.match(f.analysis.body, /Endret av Dependenator\*\* · Ingen endringer i denne vurderingen\./)
   assert.ok(f.analysis.body.includes('<!-- dependency-validation 70 ' + initial + ' ready -->'))
   assert.ok(f.analysis.body.endsWith('<!-- dependenator-head ' + initial + ' -->'))
 })
@@ -66,8 +67,12 @@ test('en endret major valideres først på siste lockfilcommit', async () => {
   const f = setup()
   Object.assign(f.env, { PUSH_REQUESTED: 'true', PUSHED: pushed, FINAL: final, TREE: '4'.repeat(40), LOCK_RESULT: 'success' })
   f.pr.head.sha = final
+  f.analysis.body += '\n- **Endret av Dependenator:** Fabrikkert filnavn'
   await f.run()
   assert.equal(f.dispatches[0].inputs['head-sha'], final)
+  assert.equal(f.analysis.body.match(/Endret av Dependenator/g).length, 1)
+  assert.ok(f.analysis.body.includes('/compare/' + initial + '...' + final))
+  assert.doesNotMatch(f.analysis.body, /Fabrikkert filnavn/)
   assert.ok(f.analysis.body.endsWith('<!-- dependenator-head ' + initial + ' -->'))
 })
 
@@ -212,6 +217,7 @@ test('samme kommentar går fra venting via feil til grønt uten å miste vurderi
   for (const body of [failed, passed]) {
     assert.deepEqual(verify(body), assess)
     assert.equal(body.split(title).length, 2)
+    assert.equal(body.match(/Endret av Dependenator/g).length, 1)
     assert.equal(body.match(/Ingen kodeendring trengs/g).length, 1)
     assert.doesNotMatch(body, /Avventer validering/)
   }

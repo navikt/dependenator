@@ -71,6 +71,7 @@ it('reports the pinned workflow once without dispatch or approval, replacing the
   assert.equal(f.writes.length, 1)
   const { body, issue_number } = f.writes[0]
   assert.equal(issue_number, 3)
+  assert.equal(body.match(/\*\*Endret av Dependenator\*\* · Ingen endringer i denne vurderingen\./g)?.length, 1)
   for (const part of [sha, from, to, path, 'uten egne tester']) assert.ok(body.includes(part))
   assert.equal(f.reads.length, 3)
   for (const { url, opts } of f.reads) {
@@ -88,6 +89,25 @@ it('reports the pinned workflow once without dispatch or approval, replacing the
   f.comments[0].body = body.replace(sha, parent).replace(sha.slice(0, 12), parent.slice(0, 12))
   await f.select()
   assert.deepEqual(f.writes[1], { owner: 'navikt', repo: 'example', comment_id: 7, body })
+})
+
+it('upgrades exactly the original comparison in place, leaving changed legacy comments alone', async () => {
+  const f = fixture()
+  await f.run()
+  const { body } = f.writes[0]
+  const legacy = body.replace('**Endret av Dependenator** · Ingen endringer i denne vurderingen.\n\n', '')
+  const g = fixture({ comments: [published(legacy)] })
+  assert.equal(await g.run(), true)
+  assert.deepEqual(g.writes, [{ owner: 'navikt', repo: 'example', comment_id: 7, body }])
+  for (const options of [
+    { comments: [published(legacy + 'edited')] },
+    { comments: [published(legacy.replace(to, parent))] },
+    { comments: [published(legacy)], latest: published(body) },
+  ]) {
+    const changed = fixture(options)
+    assert.equal(await changed.run(), false)
+    assert.deepEqual(changed.writes, [])
+  }
 })
 
 it('never trusts a marker instead of the diff or overwrites an ambiguous or edited message', async () => {

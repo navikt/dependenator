@@ -6,7 +6,7 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const test = require('node:test')
-const { execFileSync } = require('node:child_process')
+const { execFileSync, spawnSync } = require('node:child_process')
 const { checkChange, checkPaths } = require('./manifests.js')
 
 const manifest = (deps) => `${JSON.stringify({ name: 'app', private: true, dependencies: deps }, null, 2)}\n`
@@ -105,4 +105,22 @@ test('agent changes exclude lockfiles, nested manifests, automation and non-mani
     assert.equal(checkPaths([file]).length, 1, file)
   }
   assert.deepEqual(checkPaths(['.nais/app.yaml', 'apps/api/nais/dev.json', 'apps/api/src/main.kt']), [])
+})
+
+test('the dedicated override path accepts only the single root workspace file', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'override-paths-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const list = path.join(dir, 'paths')
+  const run = (...options) => spawnSync(process.execPath, [path.join(__dirname, 'manifests.js'), '--paths', list, ...options],
+    { env: { ...process.env, GITHUB_OUTPUT: path.join(dir, 'output'), ALLOW_NAIS: 'enabled' } })
+  const file = 'pnpm-workspace.yaml'
+  fs.writeFileSync(list, file + '\0')
+  assert.equal(run().status, 1)
+  assert.equal(run('--override').status, 0)
+  assert.equal(run('--override', '--workflows').status, 1)
+  for (const files of [[], [file, file], [file, 'package.json'], [file, 'nais/app.yaml'], ['apps/' + file],
+    ['pnpm-workspace.yml'], ['.npmrc'], ['pnpm-lock.yaml'], ['package.json'], ['src/main.ts']]) {
+    fs.writeFileSync(list, files.join('\0') + '\0')
+    assert.equal(run('--override').status, 1, files.join(','))
+  }
 })

@@ -1,6 +1,8 @@
 import policy from '../actions/automerge/automerge.js'
 
-const BATCH_SIZE = 3
+// En utvikleravhengighet kan kreve tre filoppslag og ett commit-oppslag.
+// Hold av kapasitet til ny kontroll og eventuell opprydding etter godkjenning.
+const BATCH_SIZE = 2
 const HALF_HOUR = 30 * 60 * 1000
 
 function check(condition) {
@@ -40,8 +42,7 @@ function client({ request, repository, result, now }) {
     return request(method, path, body)
   }
 
-  // Gjenbruk bare innhold med full commit-SHA i denne ene kjøringen. Da
-  // holder tre patcher seg innenfor kallbudsjettet også ved ny kontroll.
+  // Gjenbruk bare innhold med full commit-SHA i denne ene kjøringen.
   const snapshots = new Map()
   async function snapshot(path) {
     if (!snapshots.has(path)) snapshots.set(path, call('GET', base + path))
@@ -108,7 +109,7 @@ function client({ request, repository, result, now }) {
         getCommit: async ({ ref }) => snapshot('/commits/' + commit(ref)),
         getContent: async ({ ref, path }) => {
           check(typeof path === 'string' && path.length <= 4096 &&
-            /^(?:[A-Za-z0-9_@-][A-Za-z0-9._@-]*\/)*package\.json$/.test(path))
+            (path === 'pnpm-workspace.yaml' || /^(?:[A-Za-z0-9_@-][A-Za-z0-9._@-]*\/)*package\.json$/.test(path)))
           return snapshot('/contents/' + path + '?ref=' + commit(ref))
         },
         getCombinedStatusForRef: async ({ ref }) => {

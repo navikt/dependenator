@@ -35,6 +35,7 @@ Alle disse vilkårene må være oppfylt.
 
 - **Avsender og commit.** PR-en kommer fra Dependabot i samme repo og går mot standardgrenen. Den har én verifisert Dependabot-commit. Siste push må kunne knyttes til Dependabot.
 - **Oppdatering.** Alle endringer i gruppen er patch, minor eller støttede bytter av commit-SHA for GitHub Actions. Majoroppdateringer, endringer i Dependenator eller `teamesyfo-github-actions-workflows` og genererte låsfiler for arbeidsflyter krever gjennomgang.
+- **pnpm.** Når en oppdatering i en `package.json` treffer en overstyring i `pnpm-workspace.yaml`, går PR-en til vurdering selv om CI er grønn. Endringer i selve overstyringsfilen krever også gjennomgang.
 - **Sjekker.** Minst én påkrevd sjekk har bestått på riktig commit. Manuelle og planlagte Actions-kjøringer teller ikke som påkrevd PR-sjekk. Andre påkrevde sjekker kan være nøytrale eller hoppet over. GitHub må håndheve krav til sjekker som ennå ikke har rapportert.
 - **Status.** PR-en er klar for gjennomgang, uten konflikt, avvisende review, uavklarte eller feilede sjekker. GitHubs egen auto-merge er av.
 

@@ -1,12 +1,26 @@
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
 const { assessment, report, summary, updateBody } = require('./report')
+const { changeSummary } = require('./changes')
 
 const sha = 'a'.repeat(40)
 const other = 'b'.repeat(40)
 const repo = 'navikt/test'
 const issueUrl = 'https://api.github.com/repos/navikt/test/issues/17'
 const metadata = { version: 1, repository: repo, repo_id: '23', run_id: '100', run_attempt: '1', aw_workflow_id: 'dependenator', publishing_job: { key: 'safe_outputs', check_run_id: '42' } }
+
+const middle = 'c'.repeat(40)
+const bot = { id: 41898282, login: 'github-actions[bot]' }
+const fix = (parent, oid) => ({ author: { ...bot }, sha: oid, parents: [{ sha: parent }] })
+const file = filename => ({ filename, status: 'modified', sha: 'd'.repeat(40), patch: 'never display this', raw_url: 'https://invalid.example/' })
+function comparison() {
+  return {
+    status: 'ahead', ahead_by: 2, behind_by: 0, total_commits: 2,
+    base_commit: { sha: other }, merge_base_commit: { sha: other },
+    commits: [fix(other, middle), fix(middle, sha)],
+    files: [file('package.json'), file('pnpm-lock.yaml')], html_url: 'https://invalid.example/',
+  }
+}
 
 function fixture({ verdict = 'ready', initial = sha, draft = true, head = sha } = {}) {
   const env = { PR_NUMBER: '17', EXPECTED_HEAD: sha, ANALYSIS_RUN: '100', COMMENT_ID: '22', GITHUB_RUN_ATTEMPT: '1',
@@ -21,9 +35,16 @@ function fixture({ verdict = 'ready', initial = sha, draft = true, head = sha } 
       `<!-- dependency-validation 100 ${sha} ${verdict} -->`, '<!-- dependency-validation-pending -->\nAvventer validering.\n<!-- /dependency-validation-pending -->', `<!-- dependenator-head ${initial} -->`].join('\n\n') }
   const analysisRun = { id: 100, head_sha: other, event: 'workflow_dispatch', path: '.github/workflows/dependenator.lock.yml', head_branch: 'main', head_repository: { id: 23 } }
   const writes = []
+  const diff = comparison()
+  const comparisons = []
   const job = { id: 42, run_id: 100, run_attempt: 1, head_sha: other, name: 'safe_outputs',
     status: 'completed', conclusion: 'success', started_at: '2026-12-16T04:02:00Z', completed_at: '2026-12-16T04:02:04Z' }
   const github = { paginate: async () => [], request: async (route, args) => {
+    if (route === 'GET /repos/{owner}/{repo}/compare/{basehead}') {
+      comparisons.push(args)
+      if (diff.error) throw diff.error
+      return { data: diff, headers: diff.headers }
+    }
     assert.equal(route, 'GET /repos/{owner}/{repo}/actions/jobs/{job_id}')
     assert.deepEqual(args, { ...context.repo, job_id: 42 })
     return { data: job }
@@ -35,7 +56,7 @@ function fixture({ verdict = 'ready', initial = sha, draft = true, head = sha } 
   }, graphql: async mutation => {
     pull.draft = mutation.includes('convertPullRequestToDraft'); writes.push(pull.draft ? 'draft' : 'ready')
   } }
-  return { env, context, pull, comment, analysisRun, job, writes, github, invoke: () => report({ github, context, env, info: () => {} }) }
+  return { env, context, pull, comment, analysisRun, job, writes, github, comparisons, diff, invoke: () => report({ github, context, env, info: () => {} }) }
 }
 
 test('a no-change assessment names the validated commit, preserves the analysis and becomes ready once', async () => {
@@ -44,6 +65,8 @@ test('a no-change assessment names the validated commit, preserves the analysis 
   await f.invoke()
   assert.deepEqual(f.writes, ['comment', 'ready'])
   assert.match(f.comment.body, /✅ \*\*Klar for review\*\* .*uten kodeendring/)
+  assert.deepEqual(f.comparisons, [])
+  assert.match(f.comment.body, /^\*\*Endret av Dependenator\*\* · Ingen endringer i denne vurderingen\.$/m)
   assert.match(f.comment.body, /Deploy til dev med etterkontroll \| — ikke kjørt/)
   assert.match(f.comment.body, /<details>\n<summary>.*<\/summary>\n\n\| Kontroll i valideringen .*[\s\S]*\n\n<\/details>/)
   assert.match(f.comment.body, /Publiserte PR-sjekker og statuser \| Ingen registrerte feil/)
@@ -62,6 +85,135 @@ test('the generated lock commit is the reviewed head after a change', async () =
   assert.deepEqual(f.writes, ['comment', 'ready'])
   assert.match(f.comment.body, /✅ \*\*Klar for review\*\* .*etter rettelsen/)
   assert.ok(!f.comment.body.includes('uten kodeendring'))
+  assert.equal(f.comparisons.length, 1)
+  const { request, ...params } = f.comparisons[0]
+  assert.deepEqual(params, { owner: 'navikt', repo: 'test', basehead: other + '...' + sha, per_page: 3 })
+  assert.equal(request.redirect, 'error')
+  assert.ok(request.signal instanceof AbortSignal)
+  assert.ok(f.comment.body.includes('**Endret av Dependenator** · `package.json`, `pnpm-lock.yaml` · [Se rettelsen](https://github.com/navikt/test/compare/' + other + '...' + sha + ')'))
+  assert.doesNotMatch(f.comment.body, /invalid\.example|never display this/)
+})
+
+function workspace(patch) {
+  const f = fixture({ initial: other })
+  f.diff.files[0] = { ...file('pnpm-workspace.yaml'), additions: 1, deletions: 1, changes: 2, patch }
+  // safe_outputs uses GitHub's web flow. The follow-up is a local commit-tree
+  // by github-actions[bot], and does not have a GitHub web signature.
+  f.diff.commits[0].committer = { id: 19864447, login: 'web-flow' }
+  Object.assign(f.diff.commits[1], { committer: { ...bot }, commit: { verification: { verified: false } } })
+  return f
+}
+
+const pin = '@@ -10,4 +10,4 @@\n blockExoticSubdeps: true\n overrides:\n-  jsdom: 29.1.1\n+  jsdom: 31.3.0\n # never display this'
+
+test('one exact pnpm override and the generated lock count as a single correction', async () => {
+  for (const patch of [pin, pin.replaceAll('jsdom:', '"jsdom":').replace('29.1.1', '"29.1.1"').replace('31.3.0', '"31.3.0"')]) {
+    const f = workspace(patch)
+    await f.invoke()
+    assert.match(f.comment.body, /Endret av Dependenator\*\* · `jsdom` 29\.1\.1 → 31\.3\.0 · `pnpm-workspace\.yaml`, `pnpm-lock\.yaml`/)
+    assert.ok(f.comment.body.includes('/compare/' + other + '...' + sha))
+    assert.doesNotMatch(f.comment.body, /blockExoticSubdeps|never display this/)
+  }
+})
+
+test('an ambiguous patch or a sensitive package yields only the verified filename list', async () => {
+  for (const patch of [
+    undefined, pin.replace('overrides:', 'other:'), pin.replace('+  jsdom:', '+  another:'),
+    pin.replace('31.3.0', '^31.3.0'), pin.replace('31.3.0', '31.3.0 # secret'),
+    pin.replaceAll('jsdom', 'secret-token'), pin.replaceAll('jsdom', '`[link](https://invalid.example)'),
+    pin + '\n+  other: 2.0.0', pin + 'a'.repeat(4096),
+  ]) {
+    const f = workspace(patch)
+    await f.invoke()
+    assert.match(f.comment.body, /Endret av Dependenator\*\* · `pnpm-workspace\.yaml`, `pnpm-lock\.yaml`/)
+    assert.doesNotMatch(f.comment.body, /jsdom|31\.3|invalid\.example|secret|never display this/)
+  }
+})
+
+test('a workspace correction cannot claim a different lockfile or extra changes', async () => {
+  for (const mutate of [d => d.files.push(file('code.ts')), d => { d.files[1].filename = 'package-lock.json' }]) {
+    const f = workspace(pin)
+    mutate(f.diff)
+    await f.invoke()
+    assert.match(f.comment.body, /Endringene kunne ikke bekreftes/)
+  }
+})
+
+test('one formatter commit links only the fix after the dependency update', async () => {
+  const initial = '2721888849b9d8a7b92788d2ff013aed6e6a1437'
+  const head = '5bcf71202b53caea58dbbfc0f66d26e8c4e1236d'
+  const repo = { owner: 'navikt', repo: 'esyfo-microfrontends' }
+  const data = { status: 'ahead', ahead_by: 1, behind_by: 0, total_commits: 1, base_commit: { sha: initial },
+    merge_base_commit: { sha: initial }, commits: [fix(initial, head)], files: [file('packages/shared/src/fetch.ts')] }
+  const result = await changeSummary({ github: { request: async () => ({ data }) }, repo, initial, head })
+  assert.equal(result.state, 'changed')
+  assert.equal(result.line, '**Endret av Dependenator** · `packages/shared/src/fetch.ts` · [Se rettelsen](https://github.com/navikt/esyfo-microfrontends/compare/' + initial + '...' + head + ')')
+})
+
+test('reports exactly one field across retries, including a late conflict and a conflicting agent claim', async () => {
+  const f = fixture({ initial: other })
+  f.comment.body = '- **Endret av Dependenator:** bogus\n' + f.comment.body.replace('Avventer validering.', '**Endret av Dependenator** · venter')
+  let reads = 0
+  f.github.rest.pulls.get = async () => ({ data: { ...f.pull, mergeable: ++reads < 3 } })
+  for (const attempt of ['1', '2']) {
+    f.env.GITHUB_RUN_ATTEMPT = attempt
+    await f.invoke()
+    assert.equal(f.comment.body.match(/Endret av Dependenator/g)?.length, 1)
+    assert.match(f.comment.body, /har konflikt.*\n[\s\S]*pnpm-lock\.yaml/)
+    assert.doesNotMatch(f.comment.body, /bogus/)
+    assert.doesNotMatch(f.comment.body, /venter$/m)
+    assert.ok(f.comment.body.endsWith('<!-- dependenator-head ' + other + ' -->'))
+  }
+})
+
+test('untrusted filenames stay out of Markdown and the preview is bounded, with the lockfile visible', async () => {
+  const f = fixture({ initial: other })
+  f.diff.files.push(...['src/ok.ts', 'src/another.ts', 'src/a`](https://invalid.example)', '.env.dev',
+    'src/private-key.json', 'src/\u202Eabc.ts', 'src/a\n<!-- marker -->', 'abc12345678901.ts', 's'.repeat(200)].map(file))
+  await f.invoke()
+  assert.match(f.comment.body, /11 filer, blant annet `package\.json`, `src\/ok\.ts`, `pnpm-lock\.yaml`/)
+  assert.doesNotMatch(f.comment.body, /invalid\.example|\.env|private-key|abc|marker|ssssssssss|another\.ts/)
+})
+
+test('unknown or incomplete GitHub comparisons never attribute a fix to Dependenator', async () => {
+  for (const mutate of [
+    d => { d.status = 'diverged' }, d => { d.ahead_by = 3 }, d => { d.behind_by = 1 },
+    d => { d.total_commits = 1 }, d => { d.commits[0].parents[0].sha = sha },
+    d => { d.base_commit.sha = sha }, d => { d.merge_base_commit.sha = sha },
+    d => { d.commits[1].parents.push({ sha: other }) }, d => { d.commits[1].author.id = 123 },
+    d => { d.commits[0].author.login = 'maintainer' }, d => { d.commits[1].sha = 'f'.repeat(40) },
+    d => { d.files.pop() }, d => { d.files[1].status = 'removed' }, d => { d.files[1].sha = 'bad' },
+    d => { d.files.push(d.files[1]) }, d => { d.files[0].filename = null },
+    d => { d.files.push(...Array.from({ length: 298 }, (_, i) => file(i + '.ts'))) },
+    d => { d.headers = { link: 'https://invalid.example' } }, d => { d.truncated = true },
+    d => { d.headers = { 'content-length': '4194305' } },
+    d => { d.error = Error('invalid.example') },
+  ]) {
+    const f = fixture({ initial: other })
+    mutate(f.diff)
+    await f.invoke()
+    assert.match(f.comment.body, /\*\*Endret av Dependenator\*\* · Endringene kunne ikke bekreftes/)
+    assert.match(f.comment.body, /Gjennomgå endringene manuelt/)
+    assert.doesNotMatch(f.comment.body, /invalid\.example|Se rettelsen|etter rettelsen|uten kodeendring|never display this/)
+  }
+})
+
+test('a sensitive path gets a count only and the exact diff stays accessible', async () => {
+  const f = fixture({ initial: other })
+  Object.assign(f.diff, { total_commits: 1, ahead_by: 1, commits: [fix(other, sha)], files: [file('secret-key.json')] })
+  await f.invoke()
+  assert.match(f.comment.body, /1 fil \(filnavn skjult\) · \[Se rettelsen\]/)
+  assert.doesNotMatch(f.comment.body, /secret-key/)
+})
+
+test('does not compare or credit a different validated head', async () => {
+  const f = fixture({ initial: other })
+  f.env.VALIDATED_HEAD = middle
+  await f.invoke()
+  assert.deepEqual(f.comparisons, [])
+  assert.match(f.comment.body, /Commit ikke bekreftet/)
+  assert.match(f.comment.body, /Endringene kunne ikke bekreftes/)
+  assert.doesNotMatch(f.comment.body, /Se rettelsen/)
 })
 
 test('failed or missing results, wrong SHA or a manual verdict stay draft even after a retry', async () => {

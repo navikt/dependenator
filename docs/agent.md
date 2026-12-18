@@ -21,11 +21,15 @@ Tenk deg at en ny hovedversjon endrer hvordan en tjeneste finner andre apper på
 
 > **Klar for review** · Kontrollene besto uten kodeendring.
 >
+> **Endret av Dependenator** · Ingen endringer i denne vurderingen.
+>
 > **I koden** · Endringen gjelder oppslag på Nais. Bare eksempelappen bruker pakken. Den bygges som statiske sider og kjører på GitHub Pages.
 >
 > **Testet** · Alle 21 tester besto. Biblioteket og eksempelappen ble bygget.
 >
 > **Oppfølging** · Kontroller topp og bunn på eksempelsiden. Testene dekker ikke innlasting av dekoratøren.
+
+**Endret av Dependenator** gjelder bare denne vurderingen. Har Dependenator pushet en rettelse, viser **Se rettelsen** forskjellen fra commiten den startet med til siste commit den la til, inkludert en eventuell låsfil. I den ferdige valideringsrapporten ser du også hvilke filer som ble endret. Hvis endringene ikke kan bekreftes, må du sjekke commitene selv.
 
 Les først konklusjonen og sammenlign commiten i kommentaren med den siste i PR-en. Åpne **Vis alle kontroller** for detaljer om bygg, tester og CodeQL. Sjekk deretter fanen **Checks** for ordinær CI. «Ingen registrerte feil» gjelder bare sjekker som har rapportert.
 
