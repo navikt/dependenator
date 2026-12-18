@@ -1267,14 +1267,19 @@ jobs:
           FOLLOW_UP_RESULT: ${{ needs.lockfile_push.result }}
           CI_START: ${{ github.aw.import-inputs.ci-start }}
           NIGHT_RESULT: ${{ needs.night_validation.result }}
+          ACTIVATION_RESULT: ${{ needs.activation.result }}
           AGENT_RESULT: ${{ needs.agent.result }}
           CI_RESULT: ${{ needs.ci_instruction.result }}
           GUARD_RESULT: ${{ needs.package_guard.result }}
         with:
           script: |
             const {VALIDATED_SHA, PUSHED_SHA, FOLLOW_UP_RESULT, NIGHT_RESULT, AGENT_RESULT, CI_RESULT, GUARD_RESULT} = process.env
+            const inputs = context.payload.inputs
+            const scheduled = process.env.CI_START === 'automatic' && context.actor === 'github-actions[bot]' &&
+              inputs?.['pr-number'] === process.env.NUMBER && !inputs.instruction && process.env.GITHUB_RUN_ATTEMPT === '1'
+            const retry = scheduled && inputs.retry
             if (process.env.CI_START === 'automatic') {
-              if (NIGHT_RESULT === 'success') return
+              if (NIGHT_RESULT === 'success' && !retry) return
               if (NIGHT_RESULT === 'failure') throw Error('Overlevering til validering feilet. Kjør de feilede jobbene på nytt.')
             } else if (AGENT_RESULT === 'skipped') return
             const {owner, repo} = context.repo
@@ -1295,11 +1300,23 @@ jobs:
             }
             async function findComment() {
               const all = await github.paginate(github.rest.issues.listComments, {...issue, per_page: 100})
+              // Velgeren har bekreftet den første feilen og reservert akkurat
+              // denne botkommentaren før den slapp den nye vurderingen til.
+              if (retry) {
+                const [source, id, sha, extra] = retry.split(':')
+                if (!/^[1-9]\d*$/.test(source) || extra !== undefined || sha !== VALIDATED_SHA) throw Error('Ugyldig nytt forsøk.')
+                const claimed = '<!-- dependenator-nytt-forsok ' + retry + ' ' + run + ' -->\n' +
+                  'Dependenator prøver én gang til etter en nettverksfeil før vurderingen. [Se forsøket](https://github.com/' +
+                  owner + '/' + repo + '/actions/runs/' + run + ')\n\n' + headMarker
+                prior = all.find(c => String(c.id) === id && c.user?.id === 41898282 && c.user.login === 'github-actions[bot]' &&
+                  c.performed_via_github_app?.id === 15368 && c.body === claimed)
+              }
               const matches = all.filter(c => {
                 if (c.user?.id !== 41898282 || c.user.login !== 'github-actions[bot]') return false
                 const lines = c.body.split('\n')
                 const proofs = lines.filter(line => line.startsWith('<!-- gh-aw-execution: '))
-                if (!proofs.length) return lines[0] === fallback || (lines[0].startsWith('<!-- dependenator-ci ' + run + ' ') && lines[1] === fallback)
+                if (!proofs.length) return lines[0] === fallback || (retry && lines[0] === stopped) ||
+                  (lines[0].startsWith('<!-- dependenator-ci ' + run + ' ') && lines[1] === fallback)
                 if (proofs.length !== 1 || !proofs[0].endsWith(' -->')) return false
                 let meta
                 try { meta = JSON.parse(proofs[0].slice('<!-- gh-aw-execution: '.length, -4)) } catch { return false }
@@ -1314,8 +1331,20 @@ jobs:
             if (!/^[a-f0-9]{40}$/.test(VALIDATED_SHA)) throw Error('Mangler gyldig head.')
             const head = (await current())?.head.sha
             if (!head || !/^[a-f0-9]{40}$/.test(head) || (!PUSHED_SHA && head !== VALIDATED_SHA)) return
-            const comment = await findComment()
             const headMarker = '<!-- dependenator-head ' + VALIDATED_SHA + ' -->'
+            const stopped = '<!-- dependenator-uten-analyse ' + run + ' ' + head + ' -->'
+            let prior
+            const comment = await findComment()
+            if (retry && NIGHT_RESULT === 'success') {
+              // Behold publiseringsbeviset på den nye kommentaren. Fjern
+              // ventemeldingen bare etter bekreftet overlevering på samme PR.
+              if (prior && comment?.body.endsWith('\n' + headMarker) &&
+                  comment.body.split('\n').some(l => l === stopped || l.startsWith('<!-- dependency-validation ' + run + ' ' + head + ' ')) &&
+                  (await current())?.head.sha === head) {
+                await github.rest.issues.deleteComment({owner, repo, comment_id: prior.id})
+              }
+              return
+            }
             let body
             if (PUSHED_SHA) {
               // Bare ci_instruction har tilgang til endelig SHA etter en eventuell lockfilpush.
@@ -1327,6 +1356,13 @@ jobs:
               const analysis = comment.body.split('\n').filter(l =>
                 l !== title && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
               body = title + '\n\n' + analysis
+            } else if (scheduled && !retry && process.env.ACTIVATION_RESULT === 'failure' &&
+                       AGENT_RESULT === 'skipped' && NIGHT_RESULT === 'skipped') {
+              // Bare et hint. Velgeren kontrollerer feilen mot GitHub før
+              // neste planlagte kjøring kan bruke denne plassen i køen.
+              const marker = '<!-- dependenator-aktivering ' + context.payload.repository.id + ' ' + NUMBER + ' ' + head + ' -->'
+              body = fallback + '\n' + marker + '\n' + title + '\n\n**Vurderingen startet ikke.** ' + link +
+                '\n\nVed en bekreftet nettverksfeil under opplasting kan nattkjøringen prøve én gang til. Ellers må du følge opp manuelt.'
             } else {
               const reason = GUARD_RESULT === 'failure'
                 ? 'Kontroll av endringene eller klargjøring av lockfila feilet. Ingen endringer ble pushet.'
@@ -1336,7 +1372,8 @@ jobs:
             }
             if (!body.endsWith('\n' + headMarker)) body += '\n\n' + headMarker
             if ((await current())?.head.sha !== head) return
-            if (!comment) await github.rest.issues.createComment({...issue, body})
+            if (!comment && prior) await github.rest.issues.updateComment({owner, repo, comment_id: prior.id, body})
+            else if (!comment) await github.rest.issues.createComment({...issue, body})
             else if (comment.body !== body) await github.rest.issues.updateComment({owner, repo, comment_id: comment.id, body})
             if ((await current())?.head.sha !== head) return
             await github.rest.issues.addLabels({...issue, labels: ['dependenator']})

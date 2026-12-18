@@ -64,7 +64,7 @@ runs:
           const automerge = require(`${process.env.ACTION_PATH}/automerge.js`)
           const preview = process.env.PREVIEW !== 'false'
           const candidates = await automerge.findMergeCandidates({
-            github, context, core, preview,
+            github, context, core, preview, refreshReports: !preview,
             expectedSlug: process.env.EXPECTED_SLUG,
           })
           await core.summary.addHeading(preview ? 'Automerge preview' : 'Automerge candidates')

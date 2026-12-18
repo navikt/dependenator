@@ -9,6 +9,9 @@ const HEAD_MARKER = /^<!-- dependenator-head ([0-9a-f]{40}) -->$/
 const STATUS = new Map([
   ['success', 'bestått'], ['failure', 'feilet'], ['cancelled', 'avbrutt'], ['skipped', 'ikke kjørt'],
 ])
+const SCAN_LANGUAGES = [
+  ['actions', 'GitHub Actions'], ['javascript-typescript', 'JavaScript/TypeScript'], ['java-kotlin', 'Java/Kotlin'],
+]
 
 function positive(value) {
   return typeof value === 'string' && NUMBER.test(value) && Number.isSafeInteger(Number(value))
@@ -20,28 +23,45 @@ function openAtHead(pull, repo, branch, sha) {
     pull.base.ref === branch && pull.head.ref.startsWith('dependabot/') && pull.head.sha === sha
 }
 
-function assessment(comment, pull, env, repository) {
+function publication(comment, pull, repository) {
   if (comment.user?.id !== BOT_ID || comment.user?.login !== 'github-actions[bot]' ||
       comment.performed_via_github_app?.id !== ACTIONS_APP_ID || comment.issue_url !== pull.issue_url) return null
   const lines = comment.body.trimEnd().split('\n')
   const initial = lines.at(-1).match(HEAD_MARKER)?.[1]
   const provenance = lines.filter(line => line.startsWith('<!-- gh-aw-execution: '))
   const markers = lines.filter(line => line.startsWith('<!-- dependency-validation '))
-  if (!initial || lines.filter(line => HEAD_MARKER.test(line)).length !== 1 || provenance.length !== 1 || markers.length !== 1) return null
+  if (!initial || lines.filter(line => HEAD_MARKER.test(line)).length !== 1 || provenance.length !== 1) return null
   const raw = provenance[0].match(/^<!-- gh-aw-execution: (\{.*\}) -->$/)
   if (!raw) return null
   let data
   try { data = JSON.parse(raw[1]) } catch { return null }
   if (data?.version !== 1 || data.repository !== repository.full_name || data.repo_id !== String(repository.id) ||
-      data.aw_workflow_id !== 'dependenator' || data.run_id !== env.ANALYSIS_RUN ||
+      data.aw_workflow_id !== 'dependenator' || !positive(data.run_id) ||
       data.run_attempt !== '1' || data.publishing_job?.key !== 'safe_outputs' ||
       !positive(data.publishing_job.check_run_id)) return null
+  return { initial, lines, markers, run: data.run_id, jobId: Number(data.publishing_job.check_run_id) }
+}
+
+function assessment(comment, pull, env, repository) {
+  const proof = publication(comment, pull, repository)
+  if (!proof || proof.run !== env.ANALYSIS_RUN || proof.markers.length !== 1) return null
+  const { initial, lines, markers, jobId } = proof
   const marker = markers[0].match(HANDOFF)
   if (!marker || marker[1] !== env.ANALYSIS_RUN || marker[2] !== env.EXPECTED_HEAD) return null
   const statements = lines.filter(line => line.startsWith('**Vurdering:**'))
   if (marker[3] === 'ready' && (statements.length !== 1 ||
       statements[0] !== '**Vurdering:** Klar for review etter grønn validering.')) return null
-  return { initial, verdict: marker[3], jobId: Number(data.publishing_job.check_run_id) }
+  return { initial, verdict: marker[3], jobId }
+}
+
+async function analysisSource(github, api, repository, runId) {
+  const analysisRun = (await github.rest.actions.getWorkflowRun({ ...api, run_id: runId })).data
+  if (analysisRun.id !== runId || !SHA.test(analysisRun.head_sha) ||
+      analysisRun.event !== 'workflow_dispatch' || analysisRun.path !== '.github/workflows/dependenator.lock.yml' ||
+      analysisRun.head_branch !== repository.default_branch || analysisRun.head_repository?.id !== repository.id) {
+    throw Error('Vurderingen er ikke fra forventet workflow på default-branchen.')
+  }
+  return analysisRun
 }
 
 // GitHub Actions is shared by all workflows in the repository. Check the
@@ -57,8 +77,38 @@ async function verifyPublisher(github, api, analysisRun, comment, jobId) {
   }
 }
 
+// Only GitHub's job metadata for this attempt. A failed scan can run PR code,
+// so never quote logs, annotations, artifact content or URLs from the jobs.
+async function pairedScanFailures(github, context, attempt) {
+  if (!SHA.test(context.sha)) return []
+  const { data } = await github.request('GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs', {
+    ...context.repo, run_id: context.runId, attempt_number: attempt, per_page: 100,
+  })
+  if (!Array.isArray(data?.jobs) || data.jobs.length !== data.total_count || data.jobs.length > 100) return []
+  // The workflow_dispatch SHA is the default branch commit. The verdict
+  // separately verifies the PR commit checked out by the matrix jobs.
+  function failed(revision, language) {
+    const name = `validate / Sammenlign CodeQL (${revision}, ${language})`
+    const matches = data.jobs.filter(job => job?.name === name)
+    const [job] = matches
+    if (matches.length === 1 && job.run_id === context.runId && job.run_attempt === attempt &&
+        job.head_sha === context.sha && job.status === 'completed' && job.conclusion === 'failure' &&
+        Number.isSafeInteger(job.id) && job.id > 0) return job
+  }
+  const pairs = []
+  for (const [language, label] of SCAN_LANGUAGES) {
+    const base = failed('base', language)
+    const head = failed('head', language)
+    if (!base || !head || base.id === head.id) continue
+    const gradle = language === 'java-kotlin' && [base, head].every(job => Array.isArray(job.steps) &&
+      job.steps.some(step => step?.name === 'Bygg testklasser for CodeQL' && step.status === 'completed' && step.conclusion === 'failure'))
+    pairs.push({ label, base: base.id, head: head.id, gradle })
+  }
+  return pairs
+}
+
 // conflict: GitHub has found that the PR cannot be merged into the default branch.
-function summary(env, assessed, runUrl, { conflict = false, unknown = false, waiting = false } = {}) {
+function summary(env, assessed, runUrl, { conflict = false, unknown = false, waiting = false, scanFailures = [] } = {}) {
   const build = env.BUILD_RESULT
   const scan = env.SCAN_RESULT
   const smoke = env.SMOKE_RESULT
@@ -71,6 +121,17 @@ function summary(env, assessed, runUrl, { conflict = false, unknown = false, wai
   let status
   if (env.VALIDATED_HEAD !== env.EXPECTED_HEAD) {
     status = '⚠️ **Commit ikke bekreftet** · Kontroller siste commit og start valideringen på nytt.'
+  } else if (scan === 'failure' && scanFailures.length) {
+    const jobUrl = id => new URL('../job/' + id, runUrl).href
+    status = [
+      '⚠️ **Valideringen er ufullstendig** · CodeQL-jobbene feilet både på felles stamfar og på PR-commiten.',
+      '',
+      ...scanFailures.map(({ label, base, head, gradle }) =>
+        `- **${label}** · [Felles stamfar](${jobUrl(base)}) · [PR-commit](${jobUrl(head)})` +
+        (gradle ? ' · Begge stoppet under `./gradlew testClasses`. Sjekk om CodeQL støtter Kotlin-versjonen.' : '')),
+      '',
+      'Feilene kan ha ulike årsaker. Sammenlign loggene og kjør valideringen på nytt etter retting.',
+    ].join('\n')
   } else if (!complete) {
     status = '⚠️ **Valideringen er ufullstendig** · Åpne kjøringen og sjekk hva som stoppet før review.'
   } else if (conflict) {
@@ -182,12 +243,7 @@ async function report({ github, context, env, info }) {
   }
   const pull = await current()
   if (!same(pull)) return info('PR-en er lukket eller har byttet commit.')
-  const analysisRun = (await github.rest.actions.getWorkflowRun({ ...api, run_id: Number(env.ANALYSIS_RUN) })).data
-  if (analysisRun.id !== Number(env.ANALYSIS_RUN) || !SHA.test(analysisRun.head_sha) ||
-      analysisRun.event !== 'workflow_dispatch' || analysisRun.path !== '.github/workflows/dependenator.lock.yml' ||
-      analysisRun.head_branch !== repository.default_branch || analysisRun.head_repository?.id !== repository.id) {
-    throw Error('Vurderingen er ikke fra forventet workflow på default-branchen.')
-  }
+  const analysisRun = await analysisSource(github, api, repository, Number(env.ANALYSIS_RUN))
   const comment = (await github.rest.issues.getComment(commentApi)).data
   const assessed = assessment(comment, pull, env, repository)
   if (comment.id !== Number(env.COMMENT_ID) || !assessed) throw Error('Fant ingen bekreftet vurdering av denne PR-commiten.')
@@ -215,6 +271,13 @@ async function report({ github, context, env, info }) {
   const latest = await current()
   if (!same(latest)) return info('PR-head endret seg før rapportering.')
   const options = { conflict: latest.mergeable === false || latest.mergeable_state === 'dirty', unknown: latest.mergeable == null }
+  if (env.SCAN_RESULT === 'failure' && env.VALIDATED_HEAD === env.EXPECTED_HEAD) {
+    try {
+      options.scanFailures = await pairedScanFailures(github, context, Number(env.GITHUB_RUN_ATTEMPT))
+    } catch {
+      info('Kunne ikke hente jobbene for CodeQL-sammenligningen. Viser samlet resultat.')
+    }
+  }
   const { ready } = summary(env, assessed, url, options)
   if (ready) options.waiting = await awaitingApproval(github, api, env.EXPECTED_HEAD)
   const updated = updateBody(comment.body, summary(env, assessed, url, options).body, run, env.GITHUB_RUN_ATTEMPT)
@@ -246,4 +309,4 @@ async function report({ github, context, env, info }) {
     }
   }
 }
-module.exports = { assessment, report, summary, updateBody }
+module.exports = { assessment, report, summary, updateBody, publication, analysisSource, verifyPublisher, openAtHead, HANDOFF }

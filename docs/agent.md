@@ -10,7 +10,7 @@ Du kan be om en konkret undersøkelse.
 /dependenator Sammenlign testfeilen med main. Hvilken del av oppgraderingen utløser feilen?
 ```
 
-Du kan også velge **Actions → Dependenator → Run workflow** på standardgrenen. Oppgi PR-nummeret. Instruksen gjelder bare denne PR-en.
+Du kan også velge **Actions → Dependenator → Run workflow** på standardgrenen. Oppgi PR-nummeret og la `retry` stå tomt. Feltet brukes bare ved automatisk gjentakelse. Instruksen gjelder bare denne PR-en.
 
 > [!IMPORTANT]
 > Både en bestilling og en nattkjøring kan føre til en commit på Dependabot-grenen. En ny bestilling bruker [kreditter](tidsplan.md#forbruk) og får en egen kommentar.
@@ -58,7 +58,11 @@ Profilen `manual` bruker teamets egen CI. Etter en rettelse må en person velge 
 
 **Kommandoen gir ingen kommentar.** Sjekk at oppsettet er flettet, at etiketten `dependenator` finnes, og at du skrev kommandoen i en ny PR-kommentar. Åpne steget **Velg Dependabot-PR** i jobben `pre_activation` i Actions. Se etter årsaken til at PR-en ble hoppet over.
 
-**PR-en har fått ny commit.** Sammenlign SHA før du bruker den gamle vurderingen. Be om en ny vurdering ved behov. Hvis Dependenator ber om det, skriv `@dependabot rebase` i en ny kommentar. Vent på oppdateringen og ny CI før du prøver igjen.
+**PR-en har fått ny commit.** Ved neste nattkjøring eller aktive automerge med teamets app kan en advarsel vises øverst i den eksisterende kommentaren. Den viser hvilken commit som ble kontrollert og hvilken PR-en nå peker på. Dependenator bruker den endelige commiten etter eventuelle rettelser og oppdatering av låsfil. Sammenlign alltid SHA selv, også mellom kjøringene. Be om en ny vurdering ved behov. Hvis Dependenator ber om det, skriv `@dependabot rebase` i en ny kommentar. Vent på oppdateringen og ny CI før du prøver igjen.
+
+**Vurderingen startet ikke.** Ved en bekreftet, kortvarig nettverksfeil under opplasting før en automatisk vurdering kan [nattjobben prøve én gang til](tidsplan.md#nytt-forsøk). Se kjøringen før du bestiller en ny vurdering manuelt.
+
+**CodeQL feiler på begge grener.** Når samme språk feiler på både utgangspunktet og PR-en, viser rapporten lenker til begge jobbene. Sammenlign første feil i hver. De kan ha ulike årsaker. Valideringen forblir ufullstendig til kontrollen består.
 
 **CodeQL melder at Kotlin-versjonen er for ny.** Kontroller [støttede versjoner](https://codeql.github.com/docs/codeql-overview/supported-languages-and-frameworks/). Finn først ut om analysen kommer fra repoet eller [den separate valideringen](sikkerhet.md#codeql). Oppdater riktig oppsett når støtte finnes og kjør kontrollene på nytt. Behold kompilering av Kotlin.
 

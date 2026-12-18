@@ -37,6 +37,16 @@ En etikett eller teksten i en PR kan påvirke rekkefølgen. Alle krav til godkje
 
 En grønn nattjobb kan bety at ingen PR kvalifiserte. Les loggen for steget **Velg Dependabot-PR** i jobben `pre_activation`. Bruk [`/dependenator`](agent.md) hvis du vil be om en bestemt vurdering.
 
+### Oppdatering av en delt arbeidsflyt
+
+Hvis en grønn Dependabot-PR bare bytter SHA på én delt arbeidsflyt fra `navikt/dependenator` eller `navikt/teamesyfo-github-actions-workflows`, kan nattjobben sammenligne filene før den bestiller en vurdering. Den henter offentlige Git-objekter uten token.
+
+Er filene identiske og selvstendige, får dere én kort kommentar med lenker til begge filene. Dette koster ingen modellkreditter. Teamet må fortsatt gå gjennom PR-en. Ved usikkerhet, endret innhold eller avhengighet av lokale filer fortsetter vanlig vurdering. Sikkerhetsoppdateringer og manuelle bestillinger beholder ordinær behandling.
+
+### Nytt forsøk
+
+Hvis en planlagt vurdering med separat validering stopper i aktiveringen, kan en senere nattkjøring bruke én ordinær plass på et nytt forsøk. Det krever en bekreftet nettverksfeil under opplasting av et artefakt, at modellen aldri startet, og at PR-en fortsatt har samme commit. En feil i tester, trusselkontroll eller selve vurderingen utløser ingen slik gjentakelse.
+
 ## Forbruk
 
 | Aktivitet | Kreditter |
