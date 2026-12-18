@@ -114,8 +114,45 @@ else
   grep -q '6.0.0' pnpm-lock.yaml || fail "pnpm workspace: the new version is missing from pnpm-lock.yaml"
 fi
 if GITHUB_OUTPUT=/dev/null "$script" pnpm pnpm-lock.yaml pnpm-workspace.yaml > /dev/null 2>&1; then
-  fail "pnpm workspace: lockfile.sh accepted a file that is not a package.json"
+  fail "pnpm workspace: lockfile.sh accepted a different manifest for the override path"
 fi
+
+# Reproduce the Dependabot update first, with the old pin still in force.
+# The second operation may change only that pin and the resulting lock.
+for version in 11.3.0 12.4.1; do
+  git clone -q "$work/$version" "$work/override-$version"
+  cd "$work/override-$version"
+  sed 's/7.0.0/6.0.0/' package.json > next.json
+  mv next.json package.json
+  printf 'overrides:\n  is-number: 6.0.0\n' >> pnpm-workspace.yaml
+  corepack pnpm install --lockfile-only --ignore-scripts --ignore-pnpmfile --no-frozen-lockfile > /dev/null
+  git -c user.name=test -c user.email=test@example.com commit -qam "Existing override"
+  sed 's/6.0.0/7.0.0/' package.json > next.json
+  mv next.json package.json
+  GITHUB_OUTPUT=/dev/null "$script" pnpm pnpm-lock.yaml
+  git -c user.name=test -c user.email=test@example.com commit -qam "Reproduce version update"
+  printf "packages: ['.']\noverrides:\n  is-number: 7.0.0\n" > pnpm-workspace.yaml
+  for args in 'npm package-lock.json pnpm-workspace.yaml' 'pnpm pnpm-lock.yaml pnpm-workspace.yaml package.json'; do
+    read -r -a argv <<< "$args"
+    if GITHUB_OUTPUT=/dev/null "$script" "${argv[@]}" > /dev/null 2>&1; then
+      fail "pnpm override: accepted $args"
+    fi
+  done
+  printf 'minimumReleaseAge: 0\n' >> pnpm-workspace.yaml
+  if GITHUB_OUTPUT=/dev/null "$script" pnpm pnpm-lock.yaml pnpm-workspace.yaml > /dev/null 2>&1; then
+    fail "pnpm override: accepted extra settings"
+  fi
+  printf "packages: ['.']\noverrides:\n  is-number: 7.0.0\n" > pnpm-workspace.yaml
+  out="$work/override-$version.out"
+  if ! GITHUB_OUTPUT="$out" "$script" pnpm pnpm-lock.yaml pnpm-workspace.yaml; then
+    fail "pnpm $version: matching override rejected"
+  else
+    grep -qx 'changed=true' "$out" || fail "pnpm $version: override did not update the lock"
+    grep -q 'is-number@7.0.0' pnpm-lock.yaml || fail "pnpm $version: override resolved the wrong package"
+    git diff --cached --quiet || fail "pnpm $version: override modified the index"
+    [ ! -e scripts-ran ] && [ ! -e node_modules ] || fail "pnpm $version: override ran scripts or installed packages"
+  fi
+done
 
 # These are settings that make regenerating a lockfile without the project's
 # normal configuration unsafe or inaccurate, including pnpm 10's manifest key.

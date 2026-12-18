@@ -437,13 +437,11 @@ safe-outputs:
     fallback-as-pull-request: false
     github-token-for-extra-empty-commit: none
     # Standarden request-review stopper ikke push til PR-branch i gh-aw v1.2.2.
-    # Byggeskriptene, package.json i roten og .nais/ er unntatt. gh-aw
-    # beskytter alle mapper i roten som starter med punktum. Wrapper,
-    # settings, lockfiler og andre package.json er fortsatt blokkert. Jobben
-    # package_guard kontrollerer endringen i package.json før pushen.
+    # package_guard sjekker rotmanifestet før push. Det eneste tillatte
+    # inngrepet i pnpm-workspace.yaml er én bekreftet versjon under overrides.
     protected-files:
       policy: blocked
-      exclude: ["build.gradle.kts", "/package.json", ".nais/"]
+      exclude: ["build.gradle.kts", "/package.json", "/pnpm-workspace.yaml", ".nais/"]
     # Agenten får endre kildekode, tester og konfigurasjon i hele repoet, også
     # i workspaces og Gradle-delprosjekter, byggeskriptene, versjonskatalogene,
     # package.json i roten og Nais-manifestene. Hold filtypene i takt med
@@ -454,7 +452,7 @@ safe-outputs:
        "**/*.js", "*.jsx", "**/*.jsx", "*.mjs", "**/*.mjs", "*.cjs", "**/*.cjs", "*.css",
        "**/*.css", "*.scss", "**/*.scss", "*.astro", "**/*.astro", "*.graphql", "**/*.graphql",
        "*.json", "**/*.json", "*.snap", "**/*.snap", "*.kt", "**/*.kt", "*.java", "**/*.java",
-       "build.gradle.kts", "**/build.gradle.kts", "**/libs.versions.toml", "package.json",
+       "build.gradle.kts", "**/build.gradle.kts", "**/libs.versions.toml", "package.json", "pnpm-workspace.yaml",
        "nais/**", "**/nais/**", ".nais/**"]
   add-comment:
     target: ${{ github.event.inputs.pr-number }}
@@ -610,7 +608,7 @@ jobs:
       contents: read
       packages: read
     outputs:
-      reason: ${{ steps.apply.outputs.reason || steps.pin.outputs.reason || steps.paths.outputs.reason || steps.check.outputs.reason || steps.inputs.outputs.reason || steps.toolchain.outputs.reason || steps.prepare.outputs.reason }}
+      reason: ${{ steps.apply.outputs.reason || steps.pin.outputs.reason || steps.paths.outputs.reason || steps.signature.outputs.reason || steps.check.outputs.reason || steps.inputs.outputs.reason || steps.toolchain.outputs.reason || steps.prepare.outputs.reason }}
       tree: ${{ steps.apply.outputs.tree }}
       lockfile: ${{ steps.check.outputs.lockfile }}
       lock_blob: ${{ steps.prepare.outputs.lock_blob }}
@@ -654,11 +652,16 @@ jobs:
           [[ "$base" =~ ^[0-9a-f]{40}$ ]] || stop "ugyldig commit-ID"
           git cat-file -e "$base^{commit}" || stop "validert commit er utilgjengelig"
           tips=()
+          single=true
           if [ ${#bundles[@]} -eq 1 ]; then
             heads=$(git bundle unbundle "${bundles[0]}") || stop "bundelen kunne ikke leses"
             tip=$(awk -v ref="refs/heads/$HEAD_REF" '$2 == ref {print $1}' <<< "$heads")
             [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || stop "bundelen mangler forventet branch"
             git merge-base --is-ancestor "$base" "$tip" || stop "bundelen bygger ikke på validert commit"
+            if [ "$(git rev-list --parents -n 1 "$tip")" != "$tip $base" ]; then
+              single=false
+              [ -z "$(git rev-list --full-history "$base..$tip" -- pnpm-workspace.yaml)" ] || stop "overstyringen må være én isolert commit"
+            fi
             tips+=("$tip")
           fi
           if [ ${#patches[@]} -eq 1 ] && [ -s "${patches[0]}" ] && ! grep -q 'Failed to generate patch' "${patches[0]}"; then
@@ -668,9 +671,14 @@ jobs:
             git mailsplit -o"$maildir" -- "${patches[0]}" >/dev/null || stop "patchen er ikke en e-postserie"
             export GIT_INDEX_FILE="$maildir/index"
             git read-tree "$base"
-            for mail in "$maildir"/[0-9]*; do
+            mails=("$maildir"/[0-9]*)
+            if [ ${#mails[@]} -ne 1 ]; then single=false; fi
+            for mail in "${mails[@]}"; do
               git mailinfo "$maildir/message" "$maildir/diff" < "$mail" >/dev/null || stop "patchen kunne ikke leses"
               git apply --cached --binary --whitespace=nowarn "$maildir/diff" || stop "patchen kunne ikke brukes på validert commit"
+              if [ "$single" = false ]; then
+                git diff --cached --quiet "$base" -- pnpm-workspace.yaml || stop "overstyringen må være én isolert commit"
+              fi
             done
             tips+=("$(git write-tree)")
           fi
@@ -688,7 +696,12 @@ jobs:
             awk '$1 == "-" {exit 1}' || stop "binærfil er ikke tillatt"
           git diff --no-renames --name-only -z "$base" "$tree" > "$RUNNER_TEMP/dependenator-agent-paths"
           [ -s "$RUNNER_TEMP/dependenator-agent-paths" ] || stop "ingen filer å kontrollere"
-          if git diff --quiet "$base" "$tree" -- package.json; then exit 0; fi
+          if ! git diff --quiet "$base" "$tree" -- pnpm-workspace.yaml; then
+            [ "$single" = true ] || stop "overstyringen må være én isolert commit"
+            echo "override=true" >> "$GITHUB_OUTPUT"
+          elif git diff --quiet "$base" "$tree" -- package.json; then
+            exit 0
+          fi
           mode=$(git ls-tree "$base" -- package.json | cut -d' ' -f1)
           [[ "$mode" =~ ^100(644|755)$ ]] && [ "$(git ls-tree "$tree" -- package.json | cut -d' ' -f1)" = "$mode" ] \
             || stop "package.json må være en eksisterende vanlig fil med uendret modus"
@@ -718,18 +731,39 @@ jobs:
       - name: Kontroller filene i agentens endring
         id: paths
         env:
+          OVERRIDE: ${{ steps.apply.outputs.override }}
           ALLOW_NAIS: ${{ github.aw.import-inputs.allow-nais }}
         if: contains(needs.agent.outputs.output_types, 'push_to_pull_request_branch')
         run: |
           set -euo pipefail
           paths="$RUNNER_TEMP/dependenator-agent-paths"
           [ -s "$paths" ] || exit 1
-          node "$RUNNER_TEMP/dependenator-tools/manifests.js" --paths "$paths"
+          args=(--paths "$paths")
+          if [ "${OVERRIDE:-}" = true ]; then args+=(--override); fi
+          node "$RUNNER_TEMP/dependenator-tools/manifests.js" "${args[@]}"
+      - name: Bekreft Dependabots signerte commit før justering av pnpm-overstyringen
+        if: steps.apply.outputs.override == 'true'
+        id: signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VALIDATED_SHA: ${{ needs.pre_activation.outputs.head_sha }}
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/$GH_REPO/commits/$VALIDATED_SHA" | jq -e --arg sha "$VALIDATED_SHA" '
+            .sha == $sha and .author.id == 49699333 and .author.login == "dependabot[bot]" and
+            .committer.login == "web-flow" and .commit.verification.verified == true and (.parents | length) == 1
+          ' >/dev/null; then
+            echo "reason=kunne ikke bekrefte én signert Dependabot-oppdatering" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
       - name: Kontroller manifestene mot en betrodd baseline
         id: check
         if: steps.apply.outputs.tree != ''
         working-directory: pr
         env:
+          OVERRIDE: ${{ steps.apply.outputs.override }}
+          TREE: ${{ steps.apply.outputs.tree }}
           VALIDATED_SHA: ${{ needs.pre_activation.outputs.head_sha }}
         run: |
           set -euo pipefail
@@ -739,6 +773,14 @@ jobs:
             echo "reason=fant ingen entydig felles stamfar med default-branchen" >> "$GITHUB_OUTPUT"
             exit 1
           fi
+          if [ "${OVERRIDE:-}" = true ]; then
+            if ! git diff --quiet "$base" HEAD -- package.json pnpm-workspace.yaml pnpm-lock.yaml ||
+               ! node "$RUNNER_TEMP/dependenator-tools/pnpm-override.js" "$base" "$VALIDATED_SHA" "$TREE"; then
+              echo "reason=kan ikke bekrefte én samsvarende pnpm-overstyring på gjeldende grunnlag" >> "$GITHUB_OUTPUT"
+              exit 1
+            fi
+            git cat-file blob "$TREE:pnpm-workspace.yaml" > "$RUNNER_TEMP/dependenator-next-workspace.yaml"
+          fi
           clean="$RUNNER_TEMP/dependenator-baseline"
           git worktree add --quiet --detach "$clean" "$base" || {
             echo "reason=kunne ikke klargjøre arbeidstreet fra felles stamfar" >> "$GITHUB_OUTPUT"; exit 1
@@ -747,7 +789,9 @@ jobs:
           # Ingen konfigurasjon fra PR-en er sjekket ut. Kontroller både
           # Dependabots endring og agentens endring før pakkebehandleren får token.
           node "$check" "$clean/package.json" "$RUNNER_TEMP/dependenator-base.json" "$clean"
-          node "$check" "$RUNNER_TEMP/dependenator-base.json" "$RUNNER_TEMP/dependenator-next.json" "$clean"
+          if [ "${OVERRIDE:-}" != true ]; then
+            node "$check" "$RUNNER_TEMP/dependenator-base.json" "$RUNNER_TEMP/dependenator-next.json" "$clean"
+          fi
       - name: Kontroller hvilke pakkefiler som har endret seg
         id: inputs
         if: steps.apply.outputs.tree != ''
@@ -813,6 +857,7 @@ jobs:
           LOCKFILE: ${{ steps.check.outputs.lockfile }}
           VALIDATED_SHA: ${{ needs.pre_activation.outputs.head_sha }}
           VALIDATED_BLOB: ${{ steps.inputs.outputs.validated_blob }}
+          OVERRIDE: ${{ steps.apply.outputs.override }}
         run: |
           set -euo pipefail
           prepare="$RUNNER_TEMP/dependenator-tools/lockfile.sh"
@@ -837,13 +882,24 @@ jobs:
             git -c core.hooksPath=/dev/null -c user.name=Workflow -c user.email=workflow@localhost \
               commit --quiet --no-gpg-sign -m "Gjenskapt avhengighetsoppdatering"
           fi
-          cp "$RUNNER_TEMP/dependenator-next.json" package.json
-          if ! bash "$prepare" "$TOOL" "$LOCKFILE"; then
+          files=(package.json)
+          if [ "${OVERRIDE:-}" = true ]; then
+            files=(pnpm-workspace.yaml)
+            cp "$RUNNER_TEMP/dependenator-next-workspace.yaml" pnpm-workspace.yaml
+          else
+            cp "$RUNNER_TEMP/dependenator-next.json" package.json
+          fi
+          if ! bash "$prepare" "$TOOL" "$LOCKFILE" "${files[@]}"; then
             echo "reason=pakkebehandleren kunne ikke lage lockfila for den godkjente manifestendringen" >> "$GITHUB_OUTPUT"
             exit 1
           fi
           blob=$(git hash-object --no-filters -- "$LOCKFILE")
-          if [ "$blob" != "$VALIDATED_BLOB" ]; then echo "lock_blob=$blob" >> "$GITHUB_OUTPUT"; fi
+          if [ "$blob" != "$VALIDATED_BLOB" ]; then
+            echo "lock_blob=$blob" >> "$GITHUB_OUTPUT"
+          elif [ "${OVERRIDE:-}" = true ]; then
+            echo "reason=overstyringen ga ingen endring i pnpm-lock.yaml" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
       - name: Ta vare på ferdig lockfil
         id: upload
         if: steps.prepare.outputs.lock_blob != ''
@@ -972,7 +1028,7 @@ jobs:
           [ "$actual" = "$EXPECTED" ] || exit 0
           gh pr ready "$NUMBER" --repo "$REPO" --undo || echo "::warning::Klarte ikke å gjøre PR-en om til draft."
   ci_instruction:
-    needs: [activation, safe_outputs, package_guard, lockfile_push, draft]
+    needs: [activation, validated, safe_outputs, package_guard, lockfile_push, draft]
     if: ${{ !cancelled() && needs.safe_outputs.outputs.push_commit_sha != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -984,6 +1040,7 @@ jobs:
         env:
           NUMBER: ${{ github.event.inputs.pr-number }}
           PUSHED_SHA: ${{ needs.safe_outputs.outputs.push_commit_sha }}
+          VALIDATED_SHA: ${{ needs.validated.outputs.head_sha }}
           TREE: ${{ needs.package_guard.outputs.tree }}
           FINAL: ${{ needs.lockfile_push.outputs.head_sha }}
           LOCKFILE: ${{ needs.package_guard.outputs.lockfile }}
@@ -1040,7 +1097,7 @@ jobs:
             const previous = lines[0]?.startsWith(prefix) && lines.includes(end)
             const missing = !comment || lines[0] === fallback || (previous && lines[1] === fallback)
             const analysis = (previous ? lines.slice(lines.indexOf(end) + 1) : lines).filter(l =>
-              l !== title && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
+              l !== title && !/^\s*\*\*Endret av Dependenator\b/i.test(l) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
             let message
             if (!confirmed) {
               message = '**Ikke start CI.** Lockfila er ikke bekreftet på `' + HEAD_SHA + '`. Kjør de feilede jobbene på nytt eller kontroller lockfila manuelt.'
@@ -1052,7 +1109,12 @@ jobs:
                 : 'Les diffen og push en tom commit med `git commit --allow-empty -m "Kjør CI"`. Unngå manuell **Build and deploy**. Den kan deploye til dev.'
               message = '**Start CI manuelt.** ' + start + ' Et menneske må godkjenne PR-en.\n\nEndringer pushet i `' + PUSHED_SHA + '`.' + note
             }
-            const body = marker + '\n' + (missing ? fallback + '\n' : '') + title + '\n\n' + message + '\n' + end + '\n\n' +
+            const initial = process.env.VALIDATED_SHA
+            const change = confirmed && /^[a-f0-9]{40}$/.test(initial) && initial !== HEAD_SHA
+              ? '[Se rettelsen](https://github.com/' + owner + '/' + repo + '/compare/' + initial + '...' + HEAD_SHA + ')'
+              : 'Endringene kunne ikke bekreftes. Kontroller commitene i PR-en.'
+            const body = marker + '\n' + (missing ? fallback + '\n' : '') + title + '\n\n' + message +
+              '\n\n**Endret av Dependenator** · ' + change + '\n' + end + '\n\n' +
               (missing ? 'Vurderingen mangler. Kontroller endringene manuelt. ' + link : analysis)
             if ((await current())?.head.sha !== HEAD_SHA) return
             if (!comment) await github.rest.issues.createComment({...issue, body})
@@ -1124,13 +1186,17 @@ jobs:
               }
               // Vis én konklusjon. Rapporten bekrefter fortsatt den opprinnelige vurderingslinjen.
               const verdicts = ['**Vurdering:** Klar for review etter grønn validering.', '**Vurdering:** Trenger manuell oppfølging.']
-              return lines.filter(line => !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|uten-analyse))/.test(line.trimStart()))
+              return lines.filter(line => !/^\s*\*\*Endret av Dependenator\b/i.test(line) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|uten-analyse))/.test(line.trimStart()))
                 .map((line, i, all) => verdicts.includes(line) && (all[i - 1] !== '<!--' || all[i + 1] !== '-->')
                   ? '<!--\n' + line + '\n-->' : line).join('\n').trim()
             }
             const proof = GUARDS_OK === 'true' && (!PUSH_FAILURES || PUSH_FAILURES === '0') &&
               (PUSH_REQUESTED !== 'true' || Boolean(PUSHED)) &&
               (TREE ? Boolean(PUSHED && FINAL && LOCK_RESULT === 'success') : LOCK_RESULT === 'skipped')
+            const change = '\n\n**Endret av Dependenator** · ' + (head === INITIAL
+              ? 'Ingen endringer i denne vurderingen.'
+              : proof ? '[Se rettelsen](https://github.com/' + owner + '/' + repo + '/compare/' + INITIAL + '...' + head + ')'
+                      : 'Endringene kunne ikke bekreftes. Kontroller commitene i PR-en.')
             if (!proof || analyses.length !== 1) {
               const marker = stopped + head + ' -->'
               const prior = own.find(c => c.body.startsWith(stopped))
@@ -1138,7 +1204,7 @@ jobs:
                 ? 'Kontrollen av endringene eller lockfila feilet. Dependenator stoppet pushen.'
                 : proof ? 'Kjøringen publiserte ingen entydig analyse.' : 'En kontroll, push eller klargjøring av lockfila ble ikke bekreftet.'
               const text = title + '\n\n⚠️ **Trenger manuell oppfølging** · ' + reason + ' Start en ny vurdering med `/dependenator`. [Se kjøringen](' +
-                process.env.GITHUB_SERVER_URL + '/' + owner + '/' + repo + '/actions/runs/' + run + ').'
+                process.env.GITHUB_SERVER_URL + '/' + owner + '/' + repo + '/actions/runs/' + run + ').' + change
               // Som finalize i de manuelle modusene: velgeren tar ikke samme
               // head igjen før noen ber om det med /dependenator.
               const analysedHead = '<!-- dependenator-head ' + INITIAL + ' -->'
@@ -1162,8 +1228,8 @@ jobs:
             const originalHead = '<!-- dependenator-head ' + INITIAL + ' -->'
             const request = process.env.GITHUB_SERVER_URL + '/' + owner + '/' + repo + '/actions/runs/' + run
             const pending = title + '\n\n⏳ **Avventer validering** · `' + head.slice(0, 12) +
-              '` · [Se bestillingen](' + request + ')\n\nResultatene kommer her når kontrollene er ferdige.'
-            const failed = title + '\n\n⚠️ **Valideringen kunne ikke bestilles** · Kjør de feilede jobbene i [bestillingen](' + request + ') på nytt.'
+              '` · [Se bestillingen](' + request + ')\n\nResultatene kommer her når kontrollene er ferdige.' + change
+            const failed = title + '\n\n⚠️ **Valideringen kunne ikke bestilles** · Kjør de feilede jobbene i [bestillingen](' + request + ') på nytt.' + change
             let body = comment.body
             if (process.env.GITHUB_RUN_ATTEMPT === '1' || !lines.includes(marker)) {
               // Bare denne jobben skriver bindingen mellom vurderingen og endelig head.
@@ -1345,6 +1411,7 @@ jobs:
               }
               return
             }
+            const unchanged = '**Endret av Dependenator** · Ingen endringer i denne vurderingen.'
             let body
             if (PUSHED_SHA) {
               // Bare ci_instruction har tilgang til endelig SHA etter en eventuell lockfilpush.
@@ -1354,8 +1421,8 @@ jobs:
               body = comment.body.trimEnd()
             } else if (comment && !comment.body.startsWith(fallback + '\n')) {
               const analysis = comment.body.split('\n').filter(l =>
-                l !== title && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
-              body = title + '\n\n' + analysis
+                l !== title && !/^\s*\*\*Endret av Dependenator\b/i.test(l) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
+              body = title + '\n\n' + unchanged + '\n\n' + analysis
             } else if (scheduled && !retry && process.env.ACTIVATION_RESULT === 'failure' &&
                        AGENT_RESULT === 'skipped' && NIGHT_RESULT === 'skipped') {
               // Bare et hint. Velgeren kontrollerer feilen mot GitHub før
@@ -1370,6 +1437,7 @@ jobs:
               body = fallback + '\n' + title + '\n\n**Manuell oppfølging.** ' + reason + ' ' + link +
                 '\n\nStart en ny vurdering med `/dependenator`.'
             }
+            if (body.startsWith(fallback + '\n')) body += '\n\n' + unchanged
             if (!body.endsWith('\n' + headMarker)) body += '\n\n' + headMarker
             if ((await current())?.head.sha !== head) return
             if (!comment && prior) await github.rest.issues.updateComment({owner, repo, comment_id: prior.id, body})
@@ -1408,13 +1476,25 @@ hvis du ikke kan følge instruksen.
   og `.nais/`. En push som endrer andre filer, blir avvist, også `.github/`,
   mapper i roten som starter med punktum, Gradle-wrapperen,
   `settings.gradle.kts`, `gradle.properties`, lockfiler, `.npmrc`,
-  `.pnpmfile.cjs`, `pnpm-workspace.yaml`, `node_modules`, Dockerfiler,
+  `.pnpmfile.cjs`, `node_modules`, Dockerfiler,
   skallskript og andre `package.json`. Trengs en slik endring, beskriv den i
   kommentaren i stedet.
 - Endre konfigurasjon bare når oppdateringen krever det, for eksempel en
   migrering som release notes eller migreringsguiden beskriver. Ikke slå av,
   hopp over eller svekk lintregler, tester, typesjekk eller andre kontroller
   for å få bygget grønt.
+- Ved pnpm, sammenlign versjonen i rotens `package.json` med `overrides`
+  i `pnpm-workspace.yaml` og rotens faktiske versjon i `pnpm-lock.yaml`.
+  Hvis en overstyring holder igjen én direkte pakke som Dependabot alene
+  oppgraderer i `dependencies` eller `devDependencies`, kan du endre kun
+  versjonen i den eksisterende overstyringen fra nøyaktig den gamle til
+  nøyaktig den nye versjonen (begge på formen x.y.z). Gjør det bare når
+  oppgraderingen også er trygg for transitive brukere av pakken. Lag én
+  commit med kun denne linjen i rotens `pnpm-workspace.yaml`. Behold
+  overstyringen og alle andre innstillinger. Ikke endre låsfilen selv.
+  La kommenterte overstyringer stå. Sjekk om versjonen er låst på grunn av en
+  tidligere feil. Ved grupper, intervaller, sammensatte regler eller tvil, be om manuell
+  oppfølging. Tester på den gamle versjonen bekrefter ikke oppgraderingen.
 - I `package.json` kan du bare fjerne en avhengighet, eller gi en avhengighet
   som finnes fra før en ny versjon, i `dependencies`, `devDependencies` og
   `peerDependencies`. Versjonen skal være en semver-range fra registryet, for
@@ -1567,7 +1647,8 @@ modell sandkassen ikke støtter.
 
 Sikt mot 120 ord uten gjentakelser. Prioriter risiko og vesentlige funn.
 Start med **avhengighet og gammel → ny versjon** og konsekvensen for appen.
-Nevn alle oppdateringer i grupper kort.
+Nevn alle oppdateringer i grupper kort. Workflowen fyller selv ut feltet
+«Endret av Dependenator» fra Git. Ikke skriv dette feltet i kommentaren.
 
 - **I koden** viser hvordan oppdateringen påvirker repoet. Knytt relevante
   endringer til fil og linje eller et konkret søk. Lenk til kildene du leste.
@@ -1648,6 +1729,10 @@ Les diffen og filene.
   kjører nå, så de sier ikke hva workflowen tillater. Last `security-review`,
   `aksel` eller `nav-platform` når avhengigheten eller endringen hører til
   området deres.
+- Ved en pnpm-overstyring må diffen mot Dependabots commit bare flytte én
+  eksisterende pin i `pnpm-workspace.yaml` mellom de samme to eksakte versjonene
+  som Dependabot oppdaterte i rotens `package.json`. Sjekk transitive brukere.
+  Selve installasjonen av ny versjon bekreftes i separat validering.
 - Les release notes og changelog for alle versjoner mellom den gamle og den
   nye. Sjekk at rettelsen dekker hvert brudd som rammer koden. Søk i hele
   repoet etter bruk av avhengigheten som rettelsen har oversett.

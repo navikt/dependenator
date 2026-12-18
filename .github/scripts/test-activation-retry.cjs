@@ -41,7 +41,8 @@ function fixture() {
     },
     pulls: { list: () => [pr], get: () => ({ data: pr }), listCommits: () => [commit],
       listFiles: () => [{ filename: 'package.json' }], listReviews: () => [] },
-    repos: { getCombinedStatusForRef: () => ({ data: { total_count: 0 } }),
+    repos: { getContent: () => { throw Object.assign(Error(), { status: 404 }) },
+      getCombinedStatusForRef: () => ({ data: { total_count: 0 } }),
       listActivities: () => ({ data: [{ ref: 'refs/heads/' + pr.head.ref, after: sha, actor: pr.user, activity_type: 'branch_creation' }] }) },
     checks: { listForRef: () => [], listAnnotations: ({ check_run_id }) => {
       assert.equal(check_run_id, 2)

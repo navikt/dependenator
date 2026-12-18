@@ -163,19 +163,97 @@ async function confirmedDevPatch({ github, owner, repo }, head, pull, dependency
   }
 }
 
+// This policy also runs in the key-holding service. Recognise a small subset
+// of pnpm's block mappings, never execute a parser from the consumer. Flow
+// mappings, aliases, escaped keys and unknown selectors require review.
+const WORKSPACE = 'pnpm-workspace.yaml'
+const PACKAGE = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z][a-z0-9._-]*$/
+function workspaceAllowsUpdate(text, dependencies) {
+  const names = new Set(dependencies.map(d => d.name))
+  if (dependencies.some(d => !PACKAGE.test(d.name)) || /[\x00-\x09\x0b\x0c\x0e-\x1f\u0085\u2028\u2029\uFEFF]|\r(?!\n)/.test(text)) return false
+  const keys = new Set(), rules = new Set()
+  const literal = s => s.match(/^"([^"\\]+)"$/)?.[1] ?? s.match(/^'([^']+)'$/)?.[1] ??
+    (/^[a-zA-Z0-9_.^~-][a-zA-Z0-9_./@~^*<>=+-]*$/.test(s) ? s : null)
+  let section, indent
+  for (const raw of text.split(/\r?\n/)) {
+    if (raw.length > 1024) return false
+    const line = raw.replace(/(?:^| )#.*/, '').trimEnd()
+    if (!line) continue
+    if (section && section !== 'overrides' && /^ +- /.test(line) && literal(line.trim().slice(2))) continue
+    const field = /^( *)([^ :][^:]*):(?: +(.+))?$/.exec(line)
+    if (!field) return false
+    const [, spaces, token, value] = field
+    const key = literal(token)
+    if (!key) return false
+    if (!spaces) {
+      if (!/^[a-zA-Z][\w-]*$/.test(key) || keys.has(key)) return false
+      keys.add(key)
+      section = key
+      if (key === 'overrides') {
+        if (value !== undefined) return false
+        continue
+      }
+    } else if (!section || key === 'overrides') return false
+    if (section !== 'overrides') {
+      if (value && !literal(value) && !(value.startsWith('[') && value.endsWith(']') &&
+          value.slice(1, -1).split(',').every(item => literal(item.trim())))) return false
+      continue
+    }
+    indent ??= spaces
+    if (indent !== spaces || rules.has(key) || !/^(?:-|[~^]?\d+(?:\.\d+){0,2})$/.test(literal(value ?? ''))) return false
+    rules.add(key)
+    const parts = key.split(/>(?=[a-z@])/)
+    if (parts.length > 2) return false
+    for (const part of parts) {
+      const name = part.replace(/@[<>~=^]{0,2}\d[.0-9]*(?: [<>=]{1,2}\d[.0-9]*)?$/, '')
+      if (!PACKAGE.test(name) || names.has(name)) return false
+    }
+  }
+  return !keys.has('overrides') || rules.size > 0
+}
+
+async function clearWorkspace({ github, owner, repo }, ref, dependencies) {
+  if (!COMMIT_SHA.test(ref)) return false
+  let blob
+  try {
+    blob = (await github.rest.repos.getContent({ owner, repo, path: WORKSPACE, ref })).data
+  } catch (error) {
+    return error?.status === 404
+  }
+  if (blob?.type !== 'file' || blob.path !== WORKSPACE || blob.encoding !== 'base64' || !COMMIT_SHA.test(blob.sha) ||
+      !Number.isSafeInteger(blob.size) || blob.size > 64 * 1024 || typeof blob.content !== 'string') return false
+  const bytes = Buffer.from(blob.content, 'base64')
+  if (bytes.length !== blob.size || bytes.toString('base64') !== blob.content.replaceAll(/\r?\n/g, '')) return false
+  try {
+    return workspaceAllowsUpdate(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), dependencies)
+  } catch {
+    return false
+  }
+}
+
 async function updatePolicy(api, pull, head) {
   const message = head.commit.message
   const dependencies = parseUpdatedDependencies(message)
   const { github, owner, repo, pull_number } = api
   const files = await github.paginate(github.rest.pulls.listFiles, { owner, repo, pull_number, per_page: 100 })
   const ecosystem = dependabotEcosystem(pull, files)
-  const policy = classifyUpdate(dependencies, ecosystem)
-  if (policy.automerge || ecosystem !== 'npm_and_yarn' || dependencies?.length !== 1 ||
-      Object.hasOwn(dependencies[0], 'updateType') || isSelf(dependencies[0].name)) return policy
-  const metadata = message.slice(message.lastIndexOf(METADATA_START) + METADATA_START.length).split(METADATA_END)[0]
-  if (!/^  dependency-type: direct:development$/m.test(metadata) || metadata.split('\n').length !== 3) return policy
-  if (!await confirmedDevPatch(api, head, pull, dependencies[0], files[0])) return policy
-  return { automerge: true, reason: 'one exact npm development patch verified against both manifests' }
+  let policy = classifyUpdate(dependencies, ecosystem)
+  if (ecosystem !== 'npm_and_yarn') return policy
+  const paths = files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean))
+  if (paths.some(path => /(?:^|\/)pnpm-workspace\.ya?ml$/.test(path))) {
+    return { automerge: false, reason: 'pnpm workspace changes require review' }
+  }
+  if (!policy.automerge) {
+    if (dependencies?.length !== 1 || Object.hasOwn(dependencies[0], 'updateType') || isSelf(dependencies[0].name)) return policy
+    const metadata = message.slice(message.lastIndexOf(METADATA_START) + METADATA_START.length).split(METADATA_END)[0]
+    if (!/^  dependency-type: direct:development$/m.test(metadata) || metadata.split('\n').length !== 3) return policy
+    if (!await confirmedDevPatch(api, head, pull, dependencies[0], files[0])) return policy
+    policy = { automerge: true, reason: 'one exact npm development patch verified against both manifests' }
+  }
+  if (paths.some(path => /(?:^|\/)package\.json$/.test(path)) && !await clearWorkspace(api, head.sha, dependencies)) {
+    return { automerge: false, reason: 'could not rule out a pnpm override of the updated package' }
+  }
+  return policy
 }
 
 function isActionFile(path) {

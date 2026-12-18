@@ -171,6 +171,63 @@ class LockfileWorkflowTest < Minitest::Test
     assert_empty git("status", "--porcelain")
   end
 
+  def override_patch(extra_commit: false)
+    File.symlink(File.expand_path("../../actions/automerge/selector", __dir__), File.join(@tmp, "dependenator-tools"))
+    artifacts = File.join(@tmp, "dependenator-agent")
+    FileUtils.mkdir_p(artifacts)
+    git("checkout", "--quiet", "--detach", @default_sha)
+    git("rm", "-q", "package-lock.json")
+    write("pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+    write("pnpm-workspace.yaml", "overrides:\n  example: 0.9.0\n")
+    git("add", ".")
+    git("commit", "-qm", "Use pnpm")
+    @default_sha = git("rev-parse", "HEAD")
+    write("package.json", '{"dependencies":{"example":"1.0.0"}}')
+    git("commit", "-qam", "Dependabot update")
+    @env["VALIDATED_SHA"] = git("rev-parse", "HEAD")
+    if extra_commit
+      write("pnpm-workspace.yaml", "overrides:\n  example: 8.0.0\n")
+      git("commit", "-qam", "Intermediate change")
+    end
+    write("pnpm-workspace.yaml", "overrides:\n  example: 1.0.0\n")
+    git("commit", "-qam", "Update existing override")
+    patch = git("format-patch", "--stdout", "#{@env.fetch("VALIDATED_SHA")}..HEAD")
+    File.write(File.join(artifacts, "aw-fix.patch"), patch + "\n")
+    git("checkout", "--quiet", "--detach", @default_sha)
+  end
+
+  def test_isolated_override_requires_the_signed_update_and_keeps_the_trusted_checkout
+    override_patch
+    outputs = guard_step("apply")
+    @env.merge!("OVERRIDE" => outputs.fetch("override"), "TREE" => outputs.fetch("tree"), "GH_REPO" => "fixture/consumer")
+    assert_equal "true", @env["OVERRIDE"]
+    assert_empty guard_step("paths")
+    steps = JOBS.fetch("package_guard").fetch("steps")
+    signature = steps.find { |s| s["id"] == "signature" }
+    assert_equal "steps.apply.outputs.override == 'true'", signature.fetch("if")
+    assert_operator steps.index(signature), :<, steps.index { |s| s["id"] == "check" }
+    data = {sha: @env["VALIDATED_SHA"], author: {login: "dependabot[bot]", id: 49699333},
+            committer: {login: "web-flow"}, commit: {verification: {verified: true}}, parents: [{sha: @default_sha}]}
+    gh = "gh() { cat \"$RUNNER_TEMP/commit.json\"; }\n"
+    [{}, {sha: "0" * 40}, {author: {login: "dependabot[bot]", id: 1}}, {committer: {login: "other"}},
+     {commit: {verification: {verified: false}}}, {parents: [{}, {}]}].each do |change|
+      File.write(File.join(@tmp, "commit.json"), JSON.generate(data.merge(change)))
+      out, status = run_step(gh + signature.fetch("run"))
+      assert_equal change.empty?, status.success?, out
+    end
+    assert_equal "pnpm", guard_step("check").fetch("tool")
+    @env["LOCKFILE"] = "pnpm-lock.yaml"
+    assert_equal git("rev-parse", "HEAD:pnpm-lock.yaml"), guard_step("inputs").fetch("validated_blob")
+    assert_equal "overrides:\n  example: 1.0.0\n", File.read(File.join(@tmp, "dependenator-next-workspace.yaml"))
+    assert_equal "overrides:\n  example: 0.9.0\n", File.read(File.join(@repo, "pnpm-workspace.yaml"))
+    assert_empty git("status", "--porcelain")
+  end
+
+  def test_override_cannot_hide_an_intermediate_configuration_change
+    override_patch(extra_commit: true)
+    assert_match(/isolert commit/, guard_step("apply", success: false).fetch("reason"))
+  end
+
   def test_push_without_verifiable_changes_is_rejected
     FileUtils.mkdir_p(File.join(@tmp, "dependenator-agent"))
     assert_match(/mangler endringer/, guard_step("apply", success: false).fetch("reason"))

@@ -1,3 +1,5 @@
+const { changeSummary, NONE, UNKNOWN } = require('./changes')
+
 const BOT_ID = 41898282
 const ACTIONS_APP_ID = 15368
 const PROFILES = new Set(['next-demo', 'next', 'gradle', 'gradle-unittest', 'pnpm'])
@@ -108,7 +110,9 @@ async function pairedScanFailures(github, context, attempt) {
 }
 
 // conflict: GitHub has found that the PR cannot be merged into the default branch.
-function summary(env, assessed, runUrl, { conflict = false, unknown = false, waiting = false, scanFailures = [] } = {}) {
+function summary(env, assessed, runUrl, { conflict = false, unknown = false, waiting = false, scanFailures = [], changes } = {}) {
+  const correction = env.VALIDATED_HEAD !== env.EXPECTED_HEAD ? UNKNOWN :
+    assessed.initial === env.VALIDATED_HEAD ? NONE : changes ?? UNKNOWN
   const build = env.BUILD_RESULT
   const scan = env.SCAN_RESULT
   const smoke = env.SMOKE_RESULT
@@ -145,8 +149,10 @@ function summary(env, assessed, runUrl, { conflict = false, unknown = false, wai
       ? '[kjøringen i Actions](' + new URL('../../' + waiting, runUrl).href + ')'
       : 'kjøringen i Actions'
     status = '⏳ **PR-CI venter på godkjenning** · Les diffen og godkjenn ' + target + '. Valideringen erstatter ingen påkrevde sjekker.'
+  } else if (correction.state === 'unknown') {
+    status = '🔎 **Gjennomgå endringene manuelt** · Kontrollene besto. Sjekk diffen før godkjenning.'
   } else {
-    status = assessed.initial === env.EXPECTED_HEAD
+    status = correction.state === 'none'
       ? '✅ **Klar for review** · Kontrollene besto uten kodeendring. Se gjennom oppgraderingen før godkjenning.'
       : '✅ **Klar for review** · Kontrollene besto etter rettelsen. Se gjennom endringene før godkjenning.'
   }
@@ -173,7 +179,7 @@ function summary(env, assessed, runUrl, { conflict = false, unknown = false, wai
   const body = [
     '## <img src="https://raw.githubusercontent.com/navikt/dependenator/c042f2cec988fc46d433a718a4cfe558b9c88921/docs/assets/dependenator.png" width="36" height="36" align="absmiddle" alt=""> Dependenator', '', status, '',
     `[Se valideringen](${runUrl}) · ${env.VALIDATED_HEAD === env.EXPECTED_HEAD ? 'Commit' : 'Forespurt commit'} \`${env.EXPECTED_HEAD.slice(0, 12)}\``,
-    '', ...details,
+    '', correction.line, '', ...details,
     // Velgeren bruker denne linjen ved ny validering når PR-sjekkene blir grønne.
     '<!--', `- Kontroll av publiserte GitHub-sjekker og statuser: ${result(env.CHECKS_RESULT)}`, '-->',
   ].join('\n')
@@ -205,7 +211,9 @@ function updateBody(body, text, run, attempt) {
     if (BigInt(saved[1]) > BigInt(run) || (saved[1] === run && BigInt(saved[2]) > BigInt(attempt))) return null
     lines.splice(start, finish - start + 1)
   }
-  return [`${prefix}${run} ${attempt} -->\n${text}\n${end}`, lines.join('\n').trim(), last].join('\n\n')
+  // The report owns this field. Never repeat a claim from the assessment.
+  const analysis = lines.filter(line => !/\*\*Endret av Dependenator:?\*\*/i.test(line))
+  return [`${prefix}${run} ${attempt} -->\n${text}\n${end}`, analysis.join('\n').trim(), last].join('\n\n')
 }
 
 // PR workflows may wait for approval after a bot push. Give the reviewer
@@ -271,6 +279,9 @@ async function report({ github, context, env, info }) {
   const latest = await current()
   if (!same(latest)) return info('PR-head endret seg før rapportering.')
   const options = { conflict: latest.mergeable === false || latest.mergeable_state === 'dirty', unknown: latest.mergeable == null }
+  if (env.VALIDATED_HEAD === env.EXPECTED_HEAD && assessed.initial !== env.VALIDATED_HEAD) {
+    options.changes = await changeSummary({ github, repo: api, initial: assessed.initial, head: env.VALIDATED_HEAD })
+  }
   if (env.SCAN_RESULT === 'failure' && env.VALIDATED_HEAD === env.EXPECTED_HEAD) {
     try {
       options.scanFailures = await pairedScanFailures(github, context, Number(env.GITHUB_RUN_ATTEMPT))
@@ -289,6 +300,7 @@ async function report({ github, context, env, info }) {
   const canMerge = pr => pr.mergeable === true && pr.mergeable_state !== 'dirty'
   const promote = ready && canMerge(beforeToggle)
   const blocked = pr => updateBody(comment.body, summary(env, assessed, url, {
+    ...options,
     conflict: pr.mergeable === false || pr.mergeable_state === 'dirty', unknown: pr.mergeable == null,
   }).body, run, env.GITHUB_RUN_ATTEMPT)
   const body = ready && !promote ? blocked(beforeToggle) : updated

@@ -59,6 +59,13 @@ function fixture(overrides = {}) {
             (data.devPatch ? 'dependency-type: direct:development' : 'update-type: version-update:semver-' + data.update) + '\n...' },
         }]
         case 'commits/' + head: return { sha: head, parents: [{ sha: previous }], files: [manifest] }
+        case 'contents/pnpm-workspace.yaml': {
+          assert.equal(params.get('ref'), head)
+          if (!data.workspace) throw Object.assign(Error('missing workspace'), { status: data.workspaceStatus ?? 404 })
+          const bytes = Buffer.from(data.workspace)
+          return { path: 'pnpm-workspace.yaml', sha: 'c'.repeat(40), type: 'file',
+            encoding: 'base64', content: bytes.toString('base64'), size: bytes.length }
+        }
         case 'contents/' + manifest.filename: {
           const ref = params.get('ref')
           const version = ref === head ? '1.0.2' : data.oldVersion ?? '1.0.1'
@@ -103,10 +110,21 @@ test('Den delte policyen velger PR og gjentar kontrollene på serveren før godk
   assert.equal(writes[0].body.event, 'APPROVE')
   assert.equal(writes[0].body.commit_id, head)
   assert.deepEqual(writes[1], { pullRequestId: 'PR_1', expectedHeadOid: head })
-  assert.ok(!calls.some(path => path.includes('/contents/')))
+  assert.deepEqual(calls.filter(path => path.includes('/contents/')), ['/repos/navikt/demo/contents/pnpm-workspace.yaml?ref=' + head])
 })
 
-test('Ved ukjent type leses bare manifestene for commiten og dens forelder', async () => {
+test('Kontrollerer pnpm-overstyringer på samme commit før godkjenning', async () => {
+  for (const options of [{ workspace: 'overrides:\n  example: 1.0.1\n' }, { workspaceStatus: 403 }]) {
+    const { run, writes } = fixture(options)
+    assert.deepEqual(await run(), { candidates: 0, enqueued: 0 })
+    assert.deepEqual(writes, [])
+  }
+  const { run, calls } = fixture({ workspace: 'overrides:\n  unrelated: 1.0.1\n' })
+  assert.deepEqual(await run(), { candidates: 1, enqueued: 1 })
+  assert.equal(calls.filter(p => p.includes('/contents/')).length, 1)
+})
+
+test('Ved ukjent type leses manifestene for commiten og dens forelder og pnpm-oppsettet på samme commit', async () => {
   const { run, calls, writes } = fixture({ devPatch: true })
   assert.deepEqual(await run(), { candidates: 1, enqueued: 1 })
   const base = '/repos/navikt/demo/'
@@ -114,11 +132,12 @@ test('Ved ukjent type leses bare manifestene for commiten og dens forelder', asy
     base + 'commits/' + head,
     base + 'contents/' + manifest.filename + '?ref=' + previous,
     base + 'contents/' + manifest.filename + '?ref=' + head,
+    base + 'contents/pnpm-workspace.yaml?ref=' + head,
   ])
   assert.equal(calls.filter(path => path.endsWith('/pulls/1')).length, 2)
   assert.equal(calls.filter(path => path.includes('/check-runs?')).length, 2)
-  // Én felles PR-liste og tre like store sett med oppslag på hver sin commit.
-  assert.ok(1 + 3 * (calls.length - 1) <= 74)
+  // Én felles PR-liste og to like store sett med oppslag på hver sin commit.
+  assert.ok(1 + 2 * (calls.length - 1) <= 74)
   assert.equal(writes[0].body.commit_id, head)
   assert.deepEqual(writes[1], { pullRequestId: 'PR_1', expectedHeadOid: head })
   for (const options of [{ oldVersion: '0.9.0' }, { checks: [{ status: 'completed', conclusion: 'failure' }] }]) {
@@ -135,9 +154,11 @@ test('Adapteren avviser flytende referanser og andre stier før API-kall', async
     for (const ref of ['main', head.slice(1), head + '&other', head + '/status', null]) {
       await assert.rejects(getCommit({ ref }), /Ufullstendig/)
       await assert.rejects(getContent({ ref, path: 'package.json' }), /Ufullstendig/)
+      await assert.rejects(getContent({ ref, path: 'pnpm-workspace.yaml' }), /Ufullstendig/)
     }
     for (const path of ['../package.json', 'a/%2e%2e/package.json', '/package.json', 'x//package.json',
-      '.github/package.json', 'package.json?ref=main', 'pkg#test/package.json', 'package-lock.json', null]) {
+      '.github/package.json', 'package.json?ref=main', 'pkg#test/package.json', 'package-lock.json',
+      'sub/pnpm-workspace.yaml', '../pnpm-workspace.yaml', 'pnpm-workspace.yaml?ref=main', 'pnpm-workspace.yml', null]) {
       await assert.rejects(getContent({ ref: head, path }), /Ufullstendig/)
     }
     return []
@@ -197,6 +218,6 @@ test('Begrenser antall API-kall også for et repo med mange oppdateringer', asyn
   const { calls, run } = fixture({ pulls: Array.from({ length: 102 }, (_, i) => ({ ...pull, number: i + 1 })) })
   await assert.rejects(run(), /Kontroller appens/)
   assert.ok(calls.some(path => path.endsWith('per_page=100&page=2')))
-  assert.equal(calls.filter(path => path.includes('/reviews?')).length, 3)
+  assert.equal(calls.filter(path => path.includes('/reviews?')).length, 2)
   assert.ok(calls.length <= 80)
 })

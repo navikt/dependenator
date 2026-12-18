@@ -445,6 +445,7 @@ function fakeGitHub({
         },
       },
       repos: {
+        getContent: async () => { throw Object.assign(Error('missing workspace'), { status: 404 }) },
         getCollaboratorPermissionLevel: async ({ username }) => ({
           data: { permission: { maintainer: 'write', reader: 'read', admin: 'admin' }[username] ?? 'none' },
         }),
@@ -1281,6 +1282,68 @@ describe('selectDependenatorCandidate', () => {
     assert.deepEqual((await select([pending], { requested: '' })).writes.dispatches, [])
   })
 
+  function workspace(text) {
+    const bytes = Buffer.from(text)
+    return { type: 'file', path: 'pnpm-workspace.yaml', sha: 'd'.repeat(40),
+      encoding: 'base64', content: bytes.toString('base64'), size: bytes.length }
+  }
+
+  it('sends green updates with a matching or unverifiable pnpm override to review, not the merge queue', async () => {
+    const message = dependabotMessage(
+      { name: 'jsdom', version: '29.1.2', updateType: PATCH },
+      { name: '"@org/ui"', version: '1.2.0', updateType: MINOR })
+    const settings = [
+      "packages: ['apps/*']", 'allowBuilds:', '  esbuild: true', 'minimumReleaseAge: 4320',
+      'packageExtensions:', '  "@org/app@1.0.0":', '    peerDependenciesMeta:', '      react-router:', '        optional: true',
+    ].join('\n') + '\n'
+    const other = 'overrides:\n  postcss: 8.5.23\n  "ws@>=8.0.0 <8.21.0": "^8.21.0"\n  parent>other: "-"\n'
+    for (const [content, permit] of [
+      [settings, true], [other + settings, true], [settings + other, true],
+      [settings + 'overrides:\n  jsdom: 29.1.1 # temporary\n', false],
+      ['"overrides":\n  "@org/ui": 1.1.0\n', false],
+      ['overrides:\n  jsdom@<30: 29.1.1\n', false],
+      ['overrides:\n  "@org/foo@0.6.3>@org/ui": "-"\n', false],
+      ['overrides:\n  left-pad: 2.3.4\n  "left-pad": 3.2.1\n', false],
+      ['overrides: { jsdom: 29.1.1 }', false], ['overrides:\n  "jsd\\u006fm": 1.2.3', false],
+      ['overrides:\n  other: 1.2.3\noverrides:\n  other: 4.5.6', false],
+      ['aliases: &pins\n  jsdom: 1.2.3\noverrides: *pins', false],
+      ['overrides:\n  other: something-unexpected', false], ['bad YAML', false],
+      [Object.assign(Error('hidden'), { status: 404 }), true],
+      [Object.assign(Error('hidden'), { status: 403 }), false], [Error('hidden'), false],
+      [{ ...workspace(settings), type: 'symlink' }, false], [{ ...workspace(settings), path: 'other' }, false],
+      [{ ...workspace(settings), size: 4 }, false], [{ ...workspace(settings), sha: 'short' }, false],
+      [{ ...workspace(settings), content: workspace(settings).content + '?' }, false],
+      [workspace([0xff]), false], [workspace('a'.repeat(65537)), false],
+    ]) {
+      const fake = fakeGitHub({ pulls: [dependabotPr({ message })] })
+      const github = fake.actions
+      const reads = []
+      github.rest.repos.getContent = async args => {
+        reads.push(args)
+        if (content instanceof Error) throw content
+        return { data: typeof content === 'string' ? workspace(content) : content }
+      }
+      const core = fakeCore()
+      const candidates = await findMergeCandidates({ github, context: scheduled, core, preview: true })
+      await selectDependenatorCandidate({ github, context: scheduled, core, requested: '', allowQueue: true,
+        defaultBranch: 'main', workflowFile: 'dependenator.lock.yml' })
+      assert.deepEqual(reads, Array(2).fill({ owner: 'navikt', repo: 'app', ref: HEAD, path: 'pnpm-workspace.yaml' }))
+      assert.deepEqual([candidates.length, fake.writes.dispatches.length], permit ? [1, 0] : [0, 1], String(content))
+    }
+  })
+
+  it('always reviews a changed, moved or removed workspace declaration', async () => {
+    for (const file of [{ filename: 'pnpm-workspace.yaml' }, { filename: 'pnpm-workspace.yaml', status: 'removed' },
+      { filename: 'renamed.yaml', previous_filename: 'pnpm-workspace.yaml' }]) {
+      const pull = dependabotPr({ files: [file] })
+      const { writes } = await select([pull], { requested: '' })
+      assert.equal(writes.dispatches.length, 1)
+      const fake = fakeGitHub({ pulls: [pull] })
+      const result = await findMergeCandidates({ github: fake.actions, context: scheduled, core: fakeCore(), preview: true })
+      assert.deepEqual(result, [])
+    }
+  })
+
   it('confirms an exact dev patch even without update-type, with all merge gates intact', async () => {
     const parent = 'b'.repeat(40)
     const file = { status: 'modified', additions: 1, deletions: 1, filename: 'fixtures/example/package.json', sha: 'c'.repeat(40) }
@@ -1288,13 +1351,18 @@ describe('selectDependenatorCandidate', () => {
     const before = '{"name":"fixture","devDependencies":{"vite":"7.3.7"}}'
     const after = before.replace('7.3.7', '7.3.8')
     const message = dependabotMessage({ name, version: '7.3.8' }).replace('direct:production', 'direct:development')
-    async function run({ old = before, next = after, change = {}, source = parent, ...overrides } = {}) {
-      const pull = dependabotPr({ files: [file], changed_files: 1, message, ...overrides })
+    async function run({ old = before, next = after, change = {}, source = parent, root = false, pin, ...overrides } = {}) {
+      const listed = root ? { ...file, filename: 'package.json' } : file
+      const pull = dependabotPr({ files: [listed], changed_files: 1, message, ...overrides })
       pull.commits[0].parents = [{ sha: parent }]
       const fake = fakeGitHub({ pulls: [pull] })
       const github = fake.actions
-      github.rest.repos.getCommit = async ({ ref }) => ({ data: { sha: ref, parents: [{ sha: source }], files: [{ ...file, ...change }] } })
+      github.rest.repos.getCommit = async ({ ref }) => ({ data: { sha: ref, parents: [{ sha: source }], files: [{ ...listed, ...change }] } })
       github.rest.repos.getContent = async ({ ref, path }) => {
+        if (path === 'pnpm-workspace.yaml') {
+          if (!pin) throw Object.assign(Error('missing workspace'), { status: 404 })
+          return { data: workspace('overrides:\n  ' + pin + ': 7.3.7\n') }
+        }
         assert.ok([parent, HEAD].includes(ref))
         const text = ref === HEAD ? next : old
         return { data: { type: 'file', path, sha: file.sha, encoding: 'base64', size: text.length,
@@ -1307,6 +1375,10 @@ describe('selectDependenatorCandidate', () => {
       return [candidates.length, fake.writes.dispatches.length]
     }
     assert.deepEqual(await run(), [1, 0])
+    for (const root of [true, false]) {
+      assert.deepEqual(await run({ root, pin: 'vite' }), [0, 1])
+      assert.deepEqual(await run({ root, pin: 'other' }), [1, 0])
+    }
     for (const invalid of [
       { next: after.replace('fixture', 'other') }, { next: after.replace('7.3.8', '7.3.9') },
       { next: 'unavailable' }, { changed_files: 2 }, { change: { status: 'added' } },

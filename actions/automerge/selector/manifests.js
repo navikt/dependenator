@@ -3,8 +3,9 @@
 // Checks that a Dependabot pull request, with any earlier fix from
 // dependenator, changes nothing that decides how npm or pnpm installs
 // the project, except the package.json files that package-json.js accepts and
-// the root lockfile. A pnpm workspace has a package.json per package, so the
-// check covers every package.json in the repository. Run it in a trusted
+// the root lockfile. Installation also permits one matching pnpm override
+// after verification of the complete change. The check covers every
+// package.json in the repository. Run it in a trusted
 // checkout that has both commits. With --paths it checks that the agent's own
 // commit stays within the same file types before the push. See
 // docs/agent.md.
@@ -19,6 +20,7 @@ const { checkPackageJsonChange, lockfileFor } = require('./package-json.js')
 const SOURCE = /\.(?:[cm]?[jt]sx?|css|scss|astro|graphql|json|snap|kt|java)$/
 const GRADLE = /(?:^|\/)(?:build\.gradle\.kts|libs\.versions\.toml)$/
 const LOCKFILES = new Set(['pnpm-lock.yaml', 'package-lock.json'])
+const WORKSPACE = 'pnpm-workspace.yaml'
 // Files that a package manager reads besides package.json and the root
 // lockfile, in any directory. Several match SOURCE.
 const MANAGER = /^(?:\.npmrc|\.yarnrc(?:\.yml)?|\.?pnpmfile\.[cm]?js|\.pnp\.c?js|\.pnp\.loader\.mjs|npm-shrinkwrap\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|bunfig\.toml|deno\.(?:json|jsonc|lock)|package\.(?:json5|yaml)|pnpm-workspace\.yaml)$/
@@ -53,7 +55,10 @@ function describe(file, problem) {
 }
 
 // Returns a problem for each path that the agent may not change.
-function checkPaths(paths) {
+function checkPaths(paths, { override = false } = {}) {
+  // This only selects the separate guard. It must prove the exact pin from
+  // the trusted base, Dependabot commit and agent tree before any push.
+  if (override) return paths.length === 1 && paths[0] === WORKSPACE ? [] : ['bare rotens pnpm-workspace.yaml kan endres ved en overstyring']
   return paths.flatMap((file) => {
     const parts = file.toLowerCase().split('/')
     const name = parts.at(-1)
@@ -76,16 +81,27 @@ function mode(root, commit, file) {
 }
 
 // Returns { manifests, lockfile, tool, problems } for the change from base to
-// head in the checkout root. manifests lists the package.json files that
-// differ.
+// head in the checkout root. The tokenless install overlays only the listed
+// manifests and the PR lockfile on the trusted base.
 function checkChange(base, head, { root = '.', workflows = false } = {}) {
   const problems = []
   const manifests = []
+  const { tool, lockfile, problem: lockProblem } = lockfileFor(fs.readdirSync(root))
+  let override
   const entries = git(root, ['diff', '--no-renames', '--name-status', '-z', base, head]).split('\0')
   entries.pop()
   for (let i = 0; i < entries.length; i += 2) {
     const status = entries[i]
     const file = entries[i + 1]
+    if (workflows && tool === 'pnpm' && file === WORKSPACE) {
+      try {
+        override = require('./pnpm-override.js').checkOverride(base, head, { root })
+        manifests.push(file)
+      } catch {
+        problems.push(describe(file, 'må følge én eksakt versjonsøkning i rotens package.json'))
+      }
+      continue
+    }
     const problem = pathProblem(file, { workflows })
     if (problem) {
       problems.push(describe(file, problem))
@@ -102,9 +118,8 @@ function checkChange(base, head, { root = '.', workflows = false } = {}) {
     if (result.problems.length > 0) problems.push(`\`${file}\`: ${result.problems.join('; ')}`)
     else manifests.push(file)
   }
-  const { tool, lockfile, problem } = lockfileFor(fs.readdirSync(root))
-  if (problem) problems.push(problem)
-  return { manifests, lockfile, tool, problems }
+  if (lockProblem) problems.push(lockProblem)
+  return { manifests, lockfile, tool, problems, override }
 }
 
 function report(problems) {
@@ -113,12 +128,13 @@ function report(problems) {
   return reason
 }
 
-// node manifests.js --paths <file>
+// node manifests.js --paths <file> [--override]
 // Checks the NUL-separated paths in <file>, the files that the agent's commit
 // changes, and writes reason to GITHUB_OUTPUT.
-function mainPaths(file) {
-  const paths = fs.readFileSync(file, 'utf8').split('\0').filter(Boolean)
-  const problems = checkPaths(paths)
+function mainPaths(file, override) {
+  const paths = fs.readFileSync(file, 'utf8').split('\0')
+  if (paths.at(-1) === '') paths.pop()
+  const problems = checkPaths(paths, { override })
   if (process.env.ALLOW_NAIS !== 'enabled' && paths.some(p => p.toLowerCase().split('/').slice(0, -1).some(part => part === 'nais' || part === '.nais'))) {
     problems.push('repoet tillater ikke endringer i Nais-manifester')
   }
@@ -128,21 +144,23 @@ function mainPaths(file) {
 }
 
 // node manifests.js <base> <head> <list> [--workflows]
-// Writes the changed package.json files to <list>, one per line, and tool,
-// lockfile and reason to GITHUB_OUTPUT. --workflows also accepts changed
-// files directly in .github/workflows. Fails when the change is rejected.
+// Writes the changed manifests to <list>, one per line, and tool, lockfile
+// and reason to GITHUB_OUTPUT. --workflows is the installation mode.
 function main(args) {
-  if (args[0] === '--paths' && args.length === 2) return mainPaths(args[1])
-  const workflows = args.includes('--workflows')
-  const [base, head, list] = args.filter((arg) => arg !== '--workflows')
-  if (![base, head].every((sha) => /^[0-9a-f]{40}$/.test(sha ?? '')) || !list) {
+  if (args[0] === '--paths' && (args.length === 2 || (args.length === 3 && args[2] === '--override'))) {
+    return mainPaths(args[1], args[2] === '--override')
+  }
+  const [base, head, list, flag] = args
+  const workflows = flag === '--workflows'
+  if (args.length !== (workflows ? 4 : 3) || ![base, head].every((sha) => /^[0-9a-f]{40}$/.test(sha ?? '')) || !list) {
     console.log('::error::Bruk: manifests.js <base> <head> <liste> [--workflows]')
     return 1
   }
-  const { manifests, lockfile, tool, problems } = checkChange(base, head, { workflows })
+  const { manifests, lockfile, tool, problems, override } = checkChange(base, head, { workflows })
   const reason = report(problems)
   if (process.env.GITHUB_OUTPUT) {
     fs.appendFileSync(process.env.GITHUB_OUTPUT, `tool=${tool ?? ''}\nlockfile=${lockfile ?? ''}\nreason=${reason}\n`)
+    if (!reason && override) fs.appendFileSync(process.env.GITHUB_OUTPUT, `override=${JSON.stringify(override)}\n`)
   }
   fs.writeFileSync(list, manifests.map((file) => `${file}\n`).join(''))
   if (reason) return 1

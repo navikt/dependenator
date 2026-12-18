@@ -18,7 +18,7 @@ Teamet velger sentral automerge i en PR. En egen tjeneste på Nais kontrollerer 
    node ../dependenator/bin/dependenator.mjs check
    ```
 
-4. Kontroller diffen i en PR. Se etter én jobb som kaller `automerge-app.yaml` med full SHA og bare `id-token: write`. Test med én egnet PR i [åpningstiden](automerge.md#når-en-pr-blir-stående). Tjenesten behandler opptil tre kandidater per kall. Ved feil, kontroller Actions, reviews og køplass før neste kjøring. For å gå tilbake, deaktiver workflowen, be om fjerning av tilgangen og bruk `sync --automerge preview`.
+4. Kontroller diffen i en PR. Se etter én jobb som kaller `automerge-app.yaml` med full SHA og bare `id-token: write`. Test med én egnet PR i [åpningstiden](automerge.md#når-en-pr-blir-stående). Tjenesten behandler opptil to kandidater per kall. Ved feil, kontroller Actions, reviews og køplass før neste kjøring. For å gå tilbake, deaktiver workflowen, be om fjerning av tilgangen og bruk `sync --automerge preview`.
 
 ## Drift av tjenesten
 

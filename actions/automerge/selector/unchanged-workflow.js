@@ -2,6 +2,7 @@
 
 const { execFileSync } = require('node:child_process')
 const { join } = require('node:path')
+const { NONE } = require('../../dependency-validation-report/changes.js')
 
 const SHA = /^[a-f0-9]{40}$/
 const CALL = /^( +uses: )([\w-]+\/[\w-][\w.-]*\/\.github\/workflows\/[\w-][\w.-]*\.ya?ml)@([a-f0-9]{40})(?: +# v?(\d+\.\d+\.\d+))?$/
@@ -88,11 +89,12 @@ async function identical(name, { from, to }, request) {
   return true
 }
 
-function report(name, head, { from, to }) {
+function report(name, head, { from, to }, legacy = false) {
   const [org, repo, , , file] = name.split('/')
   const link = pin => '[`' + pin.slice(0, 12) + '`](https://github.com/' + org + '/' + repo + '/blob/' + pin + '/.github/workflows/' + file + ')'
   return '<!-- dependenator-unchanged-workflow ' + head + ' -->\n' +
     '**Dependenator · Gjennomgå oppdateringen** · PR-commit `' + head.slice(0, 12) + '`\n\n' +
+    (legacy ? '' : NONE.line + '\n\n') +
     'Filen `' + file + '` er identisk i ' + link(from) + ' og ' + link(to) + '. ' +
     'Andre jobber kan fortsatt påvirkes. Dette er en filsammenligning uten egne tester. ' +
     'Kontroller diffen og PR-sjekkene før du godkjenner.'
@@ -121,10 +123,12 @@ async function reportUnchangedWorkflow({ api, pull, workflow, core }, request = 
     if (marked.length > 1) return false
     const [prior] = marked
     const oldHead = prior?.body.match(MARKER)?.[1]
-    const original = c => oldHead && Number.isSafeInteger(prior.id) && prior.id > 0 && c.id === prior.id &&
+    // Only upgrade the exact previous format. Both reads must see the same text.
+    const known = oldHead && [report(workflow.name, oldHead, pins), report(workflow.name, oldHead, pins, true)].includes(prior.body)
+    const original = c => known && Number.isSafeInteger(prior.id) && prior.id > 0 && c.id === prior.id &&
       c.user?.login === 'github-actions[bot]' && c.user.id === 41898282 && c.performed_via_github_app?.id === 15368 &&
       pull.issue_url === 'https://api.github.com/repos/' + owner + '/' + repo + '/issues/' + pull_number &&
-      c.issue_url === pull.issue_url && c.body === report(workflow.name, oldHead, pins)
+      c.issue_url === pull.issue_url && c.body === prior.body
     if (prior && !original(prior)) return false
     const [{ data: current }, latest] = await Promise.all([
       github.rest.pulls.get({ owner, repo, pull_number }),

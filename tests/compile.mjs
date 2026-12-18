@@ -63,6 +63,14 @@ for (const profile of profiles) {
       setup = jobs.fetch('agent').fetch('steps').map { |s| s['run'] }.compact.grep(/allowDomains/)
       abort 'unexpected network access to Flyway docs' unless setup.any? && setup.none? { |s| s.include?(host) }
       abort 'unverified push' unless jobs.dig('safe_outputs', 'if').include?("needs.head_guard.result == 'success'")
+      guard = jobs.fetch('package_guard')
+      abort 'privileged manifest check' unless guard.fetch('permissions') == { 'contents' => 'read', 'packages' => 'read' }
+      steps = guard.fetch('steps')
+      signature = steps.index { |s| s['id'] == 'signature' && s['if'].include?('steps.apply.outputs.override') }
+      verify = steps.index { |s| s['id'] == 'check' && s['run'].include?('pnpm-override.js') }
+      prepare = steps.index { |s| s['id'] == 'prepare' && s['run'].include?('dependenator-next-workspace.yaml') }
+      abort 'missing override verification' unless signature && verify && prepare && signature < verify && verify < prepare
+      abort 'missing package gate' unless jobs.dig('head_guard', 'needs').include?('package_guard')
       abort 'agent checkout' unless jobs.fetch('agent').fetch('steps').select { |s| s['uses'].to_s.start_with?('actions/checkout@') }.all? { |s| s.dig('with', 'persist-credentials') == false }
     `, join(dir, 'dependenator.lock.yml')], { stdio: 'inherit' })
     console.log('OK', profile.profile, profile.gradleDirectory ?? '')

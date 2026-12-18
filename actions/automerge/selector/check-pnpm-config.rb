@@ -55,6 +55,31 @@ def check_settings(settings, path)
   end
 end
 
+# A frozen lock can satisfy the override while still installing yesterday's
+# version of a dependency just updated in package.json. Only compare changed
+# direct dependencies and literal package keys in the trusted configuration.
+def check_overrides(manifest, candidate, pins)
+  %w[dependencies devDependencies].each do |section|
+    candidate.fetch(section, {}).each do |name, requested|
+      next if requested == manifest.dig(section, name)
+      next unless pins.any? { |map| pinned_version?(map[name]) && map[name] != requested }
+
+      reject("En fast pnpm-overstyring avviker fra den oppdaterte avhengigheten i package.json. Kontroller faktisk versjon før review.")
+    end
+  end
+end
+
+# Git cat-file --batch frames each manifest as a header, bytes and one LF.
+# A missing object, a truncated response or an incomplete pair must stop us.
+def read_manifest
+  header = STDIN.gets&.match(/\A[0-9a-f]{40} blob (\d+)\n\z/)
+  reject("Mangler et bekreftet package.json-objekt.") unless header
+  size = header[1].to_i
+  bytes = STDIN.read(size)
+  reject("Ufullstendig package.json-objekt.") unless bytes&.bytesize == size && STDIN.read(1) == "\n"
+  JSON.parse(bytes)
+end
+
 if Dir.children(".").any? { |name| name.match?(/\A\.?pnpmfile\.[cm]?js\z/) }
   reject("Repoet inneholder en pnpmfile.")
 end
@@ -65,7 +90,14 @@ begin
   check_settings(manifest.fetch("pnpm", nil), "package.json")
   workspace = "pnpm-workspace.yaml"
   if File.exist?(workspace) || File.symlink?(workspace)
-    check_settings(YAML.safe_load(read_config(workspace), aliases: true), workspace)
+    settings = YAML.safe_load(read_config(workspace), aliases: true)
+    check_settings(settings, workspace)
+  end
+  if ARGV == ["--validate-manifests"]
+    pins = [settings&.fetch("overrides", nil), manifest.dig("pnpm", "overrides")].compact
+    STDIN.binmode
+    reject("Mangler package.json til kontroll.") if STDIN.eof?
+    check_overrides(read_manifest, read_manifest, pins) until STDIN.eof?
   end
   if File.exist?(".npmrc") || File.symlink?(".npmrc")
     read_config(".npmrc").each_line do |line|
