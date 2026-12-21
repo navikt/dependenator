@@ -89,22 +89,30 @@ async function pairedScanFailures(github, context, attempt) {
   if (!Array.isArray(data?.jobs) || data.jobs.length !== data.total_count || data.jobs.length > 100) return []
   // The workflow_dispatch SHA is the default branch commit. The verdict
   // separately verifies the PR commit checked out by the matrix jobs.
-  function failed(revision, language) {
+  function completed(revision, language) {
     const name = `validate / Sammenlign CodeQL (${revision}, ${language})`
     const matches = data.jobs.filter(job => job?.name === name)
     const [job] = matches
     if (matches.length === 1 && job.run_id === context.runId && job.run_attempt === attempt &&
-        job.head_sha === context.sha && job.status === 'completed' && job.conclusion === 'failure' &&
+        job.head_sha === context.sha && job.status === 'completed' && ['success', 'failure'].includes(job.conclusion) &&
         Number.isSafeInteger(job.id) && job.id > 0) return job
+  }
+  function finishedStep(job, name, conclusion) {
+    if (!Array.isArray(job.steps)) return false
+    const steps = job.steps.filter(step => step?.name === name)
+    return steps.length === 1 && steps[0].status === 'completed' && steps[0].conclusion === conclusion
   }
   const pairs = []
   for (const [language, label] of SCAN_LANGUAGES) {
-    const base = failed('base', language)
-    const head = failed('head', language)
+    const base = completed('base', language)
+    const head = completed('head', language)
     if (!base || !head || base.id === head.id) continue
-    const gradle = language === 'java-kotlin' && [base, head].every(job => Array.isArray(job.steps) &&
-      job.steps.some(step => step?.name === 'Bygg testklasser for CodeQL' && step.status === 'completed' && step.conclusion === 'failure'))
-    pairs.push({ label, base: base.id, head: head.id, gradle })
+    const failed = [base, head].filter(job => job.conclusion === 'failure')
+    const gradle = failed.filter(job => language === 'java-kotlin' && finishedStep(job, 'Bygg testklasser for CodeQL', 'failure'))
+    // Gradle runs PR code. Treat its version diagnostic as a hint only.
+    const kotlin = gradle.filter(job => finishedStep(job, 'Kotlin-versjonen er for ny for CodeQL', 'success'))
+      .map(job => job === base ? 'felles stamfar' : 'PR-commiten').join(' og ')
+    if (failed.length === 2 || kotlin) pairs.push({ label, base: base.id, head: head.id, gradle: gradle.length === 2, kotlin })
   }
   return pairs
 }
@@ -127,14 +135,19 @@ function summary(env, assessed, runUrl, { conflict = false, unknown = false, wai
     status = '⚠️ **Commit ikke bekreftet** · Kontroller siste commit og start valideringen på nytt.'
   } else if (scan === 'failure' && scanFailures.length) {
     const jobUrl = id => new URL('../job/' + id, runUrl).href
+    const kotlin = scanFailures.find(pair => pair.kotlin)?.kotlin
     status = [
-      '⚠️ **Valideringen er ufullstendig** · CodeQL-jobbene feilet både på felles stamfar og på PR-commiten.',
+      '⚠️ **Valideringen er ufullstendig** · ' + (kotlin
+        ? `Byggloggen melder at Kotlin-versjonen er for ny for CodeQL på ${kotlin}.`
+        : 'CodeQL-jobbene feilet både på felles stamfar og på PR-commiten.'),
       '',
-      ...scanFailures.map(({ label, base, head, gradle }) =>
+      ...scanFailures.map(({ label, base, head, gradle, kotlin }) =>
         `- **${label}** · [Felles stamfar](${jobUrl(base)}) · [PR-commit](${jobUrl(head)})` +
-        (gradle ? ' · Begge stoppet under `./gradlew testClasses`. Sjekk om CodeQL støtter Kotlin-versjonen.' : '')),
+        (gradle && !kotlin ? ' · Begge stoppet under `./gradlew testClasses`. Sjekk om CodeQL støtter Kotlin-versjonen.' : '')),
       '',
-      'Feilene kan ha ulike årsaker. Sammenlign loggene og kjør valideringen på nytt etter retting.',
+      kotlin
+        ? 'Sjekk versjonsgrensen under `./gradlew testClasses`. Oppdater til en Dependenator-versjon med støtte og kjør valideringen på nytt. Kotlin-analysen mangler fortsatt.'
+        : 'Feilene kan ha ulike årsaker. Sammenlign loggene og kjør valideringen på nytt etter retting.',
     ].join('\n')
   } else if (!complete) {
     status = '⚠️ **Valideringen er ufullstendig** · Åpne kjøringen og sjekk hva som stoppet før review.'
@@ -170,8 +183,8 @@ function summary(env, assessed, runUrl, { conflict = false, unknown = false, wai
     `| Bygg og tester | ${display(build)} |`,
     `| Publiserte PR-sjekker og statuser | ${published} |`,
     `| Code Scanning | ${display(scan)} |`,
-    `| Test av kjørende app | ${display(smoke)} |`,
-    `| Deploy til dev med etterkontroll | ${display(deploy)} |`,
+    `| Test av kjørende app | ${display(smoke)}${smoke === 'skipped' && env.PROFILE !== 'next-demo' && build === 'success' ? ' (ingen oppstartstest konfigurert)' : ''} |`,
+    `| Deploy til dev med etterkontroll | ${display(deploy)}${deploy === 'skipped' ? ' (utenfor denne valideringen)' : ''} |`,
   ]
   const details = complete && !waiting
     ? ['<details>', '<summary>Vis alle kontroller</summary>', '', ...table, '', '</details>']
@@ -179,7 +192,10 @@ function summary(env, assessed, runUrl, { conflict = false, unknown = false, wai
   const body = [
     '## <img src="https://raw.githubusercontent.com/navikt/dependenator/c042f2cec988fc46d433a718a4cfe558b9c88921/docs/assets/dependenator.png" width="36" height="36" align="absmiddle" alt=""> Dependenator', '', status, '',
     `[Se valideringen](${runUrl}) · ${env.VALIDATED_HEAD === env.EXPECTED_HEAD ? 'Commit' : 'Forespurt commit'} \`${env.EXPECTED_HEAD.slice(0, 12)}\``,
-    '', correction.line, '', ...details,
+    '', correction.line, '',
+    ...(env.SCAN_SCOPE === 'workflow-pin' && env.VALIDATED_HEAD === env.EXPECTED_HEAD
+      ? ['**CodeQL** · Bare SHA-pinnen i ett workflow-kall er endret. Den ekstra analysen gjelder GitHub Actions. Gjennomgå også den nye versjonen av den delte arbeidsflyten.', ''] : []),
+    ...details,
     // Velgeren bruker denne linjen ved ny validering når PR-sjekkene blir grønne.
     '<!--', `- Kontroll av publiserte GitHub-sjekker og statuser: ${result(env.CHECKS_RESULT)}`, '-->',
   ].join('\n')
@@ -253,9 +269,20 @@ async function report({ github, context, env, info }) {
   if (!same(pull)) return info('PR-en er lukket eller har byttet commit.')
   const analysisRun = await analysisSource(github, api, repository, Number(env.ANALYSIS_RUN))
   const comment = (await github.rest.issues.getComment(commentApi)).data
-  const assessed = assessment(comment, pull, env, repository)
+  let assessed = assessment(comment, pull, env, repository)
+  let retry
+  // Independently check the bot dispatch and the original draft after a rebase.
+  // Never transfer a verdict to another SHA based on a comment alone.
+  if (!assessed && env.GITHUB_ACTOR_ID === String(BOT_ID) && context.actor === 'github-actions[bot]' && env.VALIDATED_HEAD === env.EXPECTED_HEAD &&
+      env.GITHUB_RUN_ATTEMPT === '1' && comment.id === Number(env.COMMENT_ID)) {
+    retry = await require('./retry').recovery({ github, ...prApi }, pull, comment, repository, analysisRun)
+    if (retry && env.VALIDATION_RESULT === 'success' && env.REBASE_FROM !== retry.previous) {
+      return info('Mangler bekreftelse på påkrevde sjekker etter rebase. Beholder utkastet.')
+    }
+    if (retry) assessed = { initial: retry.current, verdict: 'ready', jobId: retry.jobId }
+  }
   if (comment.id !== Number(env.COMMENT_ID) || !assessed) throw Error('Fant ingen bekreftet vurdering av denne PR-commiten.')
-  await verifyPublisher(github, api, analysisRun, comment, assessed.jobId)
+  if (!retry) await verifyPublisher(github, api, analysisRun, comment, assessed.jobId)
   // A second assessment can request manual follow-up on the same commit.
   // An older validation must not undo that decision or promote its own result.
   async function superseded() {
@@ -263,6 +290,7 @@ async function report({ github, context, env, info }) {
     return comments.some(candidate => {
       if (candidate.id === Number(env.COMMENT_ID) || candidate.user?.id !== BOT_ID ||
           candidate.user.login !== 'github-actions[bot]' || candidate.issue_url !== pull.issue_url) return false
+      if (retry && candidate.id > comment.id && candidate.body.trimEnd().split('\n').at(-1)?.startsWith('<!-- dependenator-head ')) return true
       // Også en stoppet analyse kan kreve manuell oppfølging uten å ha bestilt validering.
       const stopped = candidate.body.match(STOPPED)
       if (stopped && positive(stopped[1]) && BigInt(stopped[1]) > BigInt(env.ANALYSIS_RUN)) {
@@ -291,7 +319,18 @@ async function report({ github, context, env, info }) {
   }
   const { ready } = summary(env, assessed, url, options)
   if (ready) options.waiting = await awaitingApproval(github, api, env.EXPECTED_HEAD)
-  const updated = updateBody(comment.body, summary(env, assessed, url, options).body, run, env.GITHUB_RUN_ATTEMPT)
+  const original = retry ? require('./stale').unmarked(comment.body, retry.previous) : comment.body
+  if (!original) return info('Ukjent merknad i vurderingen. Beholder utkastet.')
+  function render(reportOptions) {
+    let text = summary(env, assessed, url, reportOptions).body
+    if (retry) {
+      text += `\n\n**Ny validering etter rebase** · Kontrollene over gjelder \`${retry.current.slice(0, 12)}\`. ` +
+        `Den opprinnelige vurderingen under gjelder \`${retry.previous.slice(0, 12)}\`. Sjekk også endringer i låsfilen.` +
+        `\n<!-- dependenator-revalidated ${retry.previous} ${retry.current} -->`
+    }
+    return updateBody(original, text, run, env.GITHUB_RUN_ATTEMPT)
+  }
+  const updated = render(options)
   if (updated === null) return info('En nyere validering har allerede rapportert.')
   const currentComment = (await github.rest.issues.getComment(commentApi)).data
   if (currentComment.body !== comment.body) return info('Vurderingen ble endret under rapportering.')
@@ -299,11 +338,14 @@ async function report({ github, context, env, info }) {
   if (!same(beforeToggle)) return info('PR-head endret seg før oppdatering av draft-status.')
   const canMerge = pr => pr.mergeable === true && pr.mergeable_state !== 'dirty'
   const promote = ready && canMerge(beforeToggle)
-  const blocked = pr => updateBody(comment.body, summary(env, assessed, url, {
+  const blocked = pr => render({
     ...options,
     conflict: pr.mergeable === false || pr.mergeable_state === 'dirty', unknown: pr.mergeable == null,
-  }).body, run, env.GITHUB_RUN_ATTEMPT)
+  })
   const body = ready && !promote ? blocked(beforeToggle) : updated
+  if (retry && (!beforeToggle.draft || !await require('./retry').stillDraft({ github, ...prApi }, retry.previous, retry.current, retry.job))) {
+    return info('Utkastet har endret seg. Beholder gjeldende status.')
+  }
   if (body !== comment.body) await github.rest.issues.updateComment({ ...commentApi, body })
   if (beforeToggle.draft === !promote) return
   if (promote && await superseded()) return info('En nyere vurdering har overtatt før review.')
@@ -313,6 +355,9 @@ async function report({ github, context, env, info }) {
     await github.rest.issues.updateComment({ ...commentApi, body: blocked(beforeMutation) })
     return
   }
+  if (retry && (options.waiting || !beforeMutation.draft || beforeMutation.auto_merge ||
+      !beforeMutation.labels?.some(l => l.name === 'dependenator') ||
+      !await require('./retry').stillDraft({ github, ...prApi }, retry.previous, retry.current, retry.job))) return
   if (await changeDraft(beforeMutation, !promote) && promote) {
     const after = await current()
     if (after.state === 'open' && (!same(after) || !canMerge(after))) {

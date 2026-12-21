@@ -154,3 +154,16 @@ test('automatisk validering har eneansvar for kommentaren også ved feil', async
   await assert.rejects(f.finalize(), /Overlevering/)
   assert.deepEqual(f.writes, [])
 })
+
+test('én norsk kommandoveiledning erstatter den engelske teksten', async () => {
+  const f = setup()
+  f.assessment.body += '\n> <sub>Comment <em>/dependenator</em> to run again</sub>\n<!-- dependenator-revalidated ' + initial + ' ' + final + ' -->'
+  await f.ci()
+  await f.finalize()
+  await f.finalize()
+  const text = f.assessment.body
+  assert.equal(text.split('`/dependenator <din melding>`').length, 2)
+  assert.match(text, /ny kommentar.*Sjekk om testen også feiler på main/)
+  assert.doesNotMatch(text, /to run again|dependenator-revalidated/)
+  assert.ok(text.endsWith('<!-- dependenator-head ' + initial + ' -->'))
+})

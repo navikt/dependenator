@@ -105,9 +105,10 @@ class AgentInstallTest < Minitest::Test
     dir = File.join(@root, "agent")
     Dir.mkdir(dir)
     tools = File.join(@root, "dependenator-tools")
-    %w[ci-evidence.py related-prs.js advisories.js].each do |name|
+    %w[ci-evidence.py related-prs.js advisories.js workflow-evidence.js].each do |name|
       assert_equal File.read(File.join(SELECTOR, name)), File.read(File.join(tools, name))
     end
+    File.write(File.join(tools, "workflow-evidence.js"), "console.log('{}')")
     File.write(File.join(tools, "advisories.js"), "console.log('[]')")
     File.write(File.join(tools, "ci-evidence.py"), "print('partial output')\nraise SystemExit(1)")
     File.write(File.join(tools, "related-prs.js"), "console.log('[{\"number\":7}]')")
@@ -115,14 +116,14 @@ class AgentInstallTest < Minitest::Test
     output = command("bash", "-c", script)
     assert_includes output, "Mangler tilleggsinformasjon fra ci-evidence"
     refute_includes output, "partial output"
-    assert_equal %w[advisories.json related-prs.json], Dir.children(dir).sort
+    assert_equal %w[advisories.json related-prs.json workflow-evidence.json], Dir.children(dir).sort
     assert_equal '[{"number":7}]', File.read(File.join(dir, "related-prs.json")).strip
     File.delete(File.join(dir, "related-prs.json"))
     File.write(File.join(tools, "ci-evidence.py"), "print('{\"jobs\":[]}')")
     File.write(File.join(tools, "related-prs.js"), "console.log('invalid json')")
     output = command("bash", "-c", script)
     assert_includes output, "Mangler tilleggsinformasjon fra related-prs"
-    assert_equal %w[advisories.json ci-evidence.json], Dir.children(dir).sort
+    assert_equal %w[advisories.json ci-evidence.json workflow-evidence.json], Dir.children(dir).sort
   end
 
   def test_installs_using_the_selectors_artifact
@@ -149,7 +150,7 @@ class AgentInstallTest < Minitest::Test
     upload = ACTION.find { |step| step["id"] == "tools" }
     assert_equal "${{ steps.collect.outputs.dir }}", upload.fetch("with").fetch("path")
     assert_equal %w[advisories.js check-pnpm-config.rb ci-evidence.py flyway-notes.py frozen-pnpm.cjs install-pnpm.sh lockfile.sh manifests.js node-version.js
-                    package-json.js pnpm-override-lock.rb pnpm-override.js pnpm-override.rb prefetch-pnpm.sh registry-packages.rb related-prs.js],
+                    package-json.js pnpm-override-lock.rb pnpm-override.js pnpm-override.rb prefetch-pnpm.sh registry-packages.rb related-prs.js workflow-evidence.js workflow-pin.cjs],
                  Dir.children(File.join(@root, "dependenator-tools")).sort
 
     @env["HEAD_SHA"] = @env.fetch("GITHUB_SHA")

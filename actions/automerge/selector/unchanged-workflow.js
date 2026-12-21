@@ -89,6 +89,8 @@ async function identical(name, { from, to }, request) {
   return true
 }
 
+const hint = '**Vil du følge opp?** Skriv `/dependenator <din melding>` i en ny kommentar, for eksempel `/dependenator Sjekk om testen også feiler på main`. Det starter en ny vurdering.'
+
 function report(name, head, { from, to }, legacy = false) {
   const [org, repo, , , file] = name.split('/')
   const link = pin => '[`' + pin.slice(0, 12) + '`](https://github.com/' + org + '/' + repo + '/blob/' + pin + '/.github/workflows/' + file + ')'
@@ -115,7 +117,7 @@ async function reportUnchangedWorkflow({ api, pull, workflow, core }, request = 
     }
     // The marker is not evidence. Recompute the complete message from the
     // verified pair of pins, accepting a different PR SHA only for a rebase.
-    const body = report(workflow.name, head, pins)
+    const body = report(workflow.name, head, pins) + '\n\n' + hint
     const issue = { owner, repo, issue_number: pull_number }
     const comments = await github.paginate(github.rest.issues.listComments, { ...issue, per_page: 100 })
     const marked = comments.filter(c => c.user?.login === 'github-actions[bot]' &&
@@ -124,7 +126,7 @@ async function reportUnchangedWorkflow({ api, pull, workflow, core }, request = 
     const [prior] = marked
     const oldHead = prior?.body.match(MARKER)?.[1]
     // Only upgrade the exact previous format. Both reads must see the same text.
-    const known = oldHead && [report(workflow.name, oldHead, pins), report(workflow.name, oldHead, pins, true)].includes(prior.body)
+    const known = oldHead && [report(workflow.name, oldHead, pins) + '\n\n' + hint, report(workflow.name, oldHead, pins), report(workflow.name, oldHead, pins, true)].includes(prior.body)
     const original = c => known && Number.isSafeInteger(prior.id) && prior.id > 0 && c.id === prior.id &&
       c.user?.login === 'github-actions[bot]' && c.user.id === 41898282 && c.performed_via_github_app?.id === 15368 &&
       pull.issue_url === 'https://api.github.com/repos/' + owner + '/' + repo + '/issues/' + pull_number &&

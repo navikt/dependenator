@@ -7,16 +7,48 @@ const path = require('node:path')
 
 const sha = 'a'.repeat(40)
 
+const jobs = file => JSON.parse(execFileSync('ruby', ['-rjson', '-ryaml', '-e',
+  'puts JSON.generate(YAML.safe_load(File.read(ARGV[0])).fetch("jobs"))', path.join(__dirname, file)]))
+
 test('the workflow keeps the matrix and step names used to link failed CodeQL jobs', () => {
-  const jobs = file => JSON.parse(execFileSync('ruby', ['-rjson', '-ryaml', '-e',
-    'puts JSON.generate(YAML.safe_load(File.read(ARGV[0])).fetch("jobs"))', path.join(__dirname, file)]))
   const caller = jobs('../../../templates/dependency-validation.yaml').validate
   assert.equal(caller.name ?? 'validate', 'validate')
   const scan = jobs('../../workflows/dependency-validation.yaml').scan
   assert.equal(scan.name, 'Sammenlign CodeQL')
   assert.deepEqual(Object.keys(scan.strategy.matrix), ['revision', 'language'])
   assert.deepEqual(scan.strategy.matrix.revision, ['base', 'head'])
-  assert.match(scan.steps.find(step => step.name === 'Bygg testklasser for CodeQL').run, /^\.\/gradlew testClasses\b/)
+  const build = scan.steps.find(step => step.name === 'Bygg testklasser for CodeQL')
+  assert.equal(build.id, 'gradle')
+  assert.ok(!build['continue-on-error'])
+  assert.match(build.run, /^\.\/gradlew testClasses --no-build-cache --no-daemon\b/m)
+  const diagnostic = scan.steps.find(step => step.name === 'Kotlin-versjonen er for ny for CodeQL')
+  assert.equal(diagnostic.if, "failure() && steps.gradle.outcome == 'failure' && steps.gradle.outputs.unsupported == 'true'")
+})
+
+test('the Kotlin diagnostic passes through the Gradle status and sends only a fixed signal', t => {
+  const build = jobs('../../workflows/dependency-validation.yaml').scan.steps.find(step => step.id === 'gradle')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'codeql-gradle-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const output = path.join(dir, 'outputs')
+  fs.writeFileSync(path.join(dir, 'gradlew'), '#!/bin/sh\nprintf "%s\\n" "$DIAGNOSTIC" >&2\nexit "$STATUS"\n', { mode: 0o755 })
+  const diagnostic = '  > Kotlin version 2.5.0 is too recent. CodeQL currently supports versions below 2.4.30'
+  for (const [text, status, expected] of [
+    ['BUILD SUCCESSFUL', 0, ''],
+    ['OutOfMemoryError in compileKotlin', 1, ''],
+    [diagnostic + ' extra text', 1, ''],
+    [diagnostic.replace('2.5.0', 'not a version'), 1, ''],
+    [diagnostic, 17, 'unsupported=true\n'],
+    [diagnostic + '\n' + diagnostic + '\nother=untrusted', 1, 'unsupported=true\n'],
+  ]) {
+    fs.writeFileSync(output, '')
+    const result = spawnSync('bash', ['-c', build.run], {
+      env: { ...process.env, GITHUB_OUTPUT: output, DIAGNOSTIC: text, STATUS: String(status) },
+      cwd: dir, encoding: 'utf8',
+    })
+    assert.equal(result.status, status, result.stderr)
+    assert.equal(result.stdout, text + '\n')
+    assert.equal(fs.readFileSync(output, 'utf8'), expected)
+  }
 })
 
 // Runs the script with a gh that answers with the given check runs.

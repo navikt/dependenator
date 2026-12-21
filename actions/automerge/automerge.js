@@ -897,7 +897,7 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
     // must qualify under the same policy as the original scheduled analysis.
     const { reason, trigger, detail, reviewId, previousFix, workflow, retry } = instruction
       ? await assessInstructedPullRequest({ api, pull, defaultBranch })
-      : await assessDependenatorCandidate({ api, pull, defaultBranch, wait, allowRetry: !requested || Boolean(retryRequest) })
+      : await assessDependenatorCandidate({ api, core, pull, defaultBranch, wait, allowRetry: !requested || Boolean(retryRequest), repository: !requested && context.payload?.repository })
     if (reason) {
       core.info(`PR #${number} hoppes over: ${reason}.`)
       continue
@@ -939,7 +939,7 @@ async function selectDependenatorCandidate({ github, context, core, requested, i
 const LOST_FIX_TRIGGER = 'Dependabot har laget PR-en på nytt uten den tidligere rettelsen'
 const REBASED_TRIGGER = 'Dependabot har rebaset PR-en etter forrige vurdering, som ikke gjorde den klar for review'
 
-async function assessDependenatorCandidate({ api, pull, defaultBranch, wait = pause, allowRetry = false }) {
+async function assessDependenatorCandidate({ api, core, pull, defaultBranch, wait = pause, allowRetry = false, repository }) {
   // In automatic mode an analysed PR stays a draft until the validation has
   // passed, so the label decides whether a draft can be analysed again.
   const labelled = hasDependenatorLabel(pull)
@@ -958,20 +958,22 @@ async function assessDependenatorCandidate({ api, pull, defaultBranch, wait = pa
     return { reason: 'kan ikke bekrefte én verifisert Dependabot-commit' }
   }
   let previousFix = null
-  let rebased = false
+  let rebased
   let retry
   if (labelled) {
     const analysed = await assessAnalysedPullRequest({ api, pull, head, allowRetry })
     if (analysed.reason) return { reason: analysed.reason }
     retry = analysed.retry
     previousFix = analysed.previousFix ?? null
-    rebased = Boolean(analysed.rebased)
+    rebased = analysed.rebased
     // After a reset the PR keeps its conflict until Dependabot rebases it. An
     // analysis of that head could not be merged.
     if (previousFix || rebased) {
       const current = await readWithMergeability(api, wait)
       if (current.head.sha !== pull.head.sha) return { reason: 'PR-en endret seg under valget' }
       if (current.mergeable_state === 'dirty') return { reason: 'venter på at Dependabot løser konflikten med standardbranchen' }
+      if (rebased && current.draft !== true) return { reason: 'utkastet har endret status under valget' }
+      pull = current
     }
   }
   const checks = await readChecks({ api, headSha: pull.head.sha })
@@ -995,6 +997,20 @@ async function assessDependenatorCandidate({ api, pull, defaultBranch, wait = pa
   }
   if (!(await confirmedPush(api, pull.head, DEPENDABOT_LOGIN))) {
     return { reason: 'kan ikke bekrefte at Dependabot satte siste commit' }
+  }
+  if (repository?.id && rebased && policy.automerge && validationHandoff(rebased.body)?.verdict === 'ready') {
+    const { schedule, externalFailure } = require('../dependency-validation-report/retry')
+    if (externalFailure(rebased.body)) {
+      try {
+        if (await schedule({ api, pull, repository, core, analysis: rebased })) {
+          return { reason: 'egen validering etter rebase, se siste kontroll på PR-en' }
+        }
+        return { reason: 'kunne ikke bekrefte at utkastet kan valideres etter rebase, kontroller PR-en manuelt' }
+      } catch {
+        core.warning(`PR #${pull_number}: Kunne ikke bekrefte ny validering etter rebase. Beholder utkastet.`)
+        return { reason: 'avventer bekreftelse av rebase' }
+      }
+    }
   }
   const reviewIds = await findCopilotReviewsOfUpdate({ api, pull, head })
   // Only the nightly selector uses this hint. The approval policy stays closed
@@ -1097,6 +1113,9 @@ async function assessAnalysedPullRequest({ api, pull, head, allowRetry }) {
     if (retry) return { retry }
   }
   if (!analysis || analysis.sha === head.sha) return { reason: 'har allerede etiketten dependenator' }
+  if (analysis.body.includes(`<!-- dependenator-revalidated ${analysis.sha} ${head.sha} -->`)) {
+    return { reason: 'den nye commiten har allerede fått en egen validering' }
+  }
   const previousFix = await lostFix(api, latestHandoff(analyses))
   if (previousFix) return { previousFix }
   const commit = await getCommitIfExists(api, analysis.sha)
@@ -1106,7 +1125,7 @@ async function assessAnalysedPullRequest({ api, pull, head, allowRetry }) {
     // recommended review, for example after a conflict, or when CI was red on
     // the analysed head, for example because a CI tool did not yet support the
     // update. Other assessments stay as they are until the update changes.
-    if (pull.draft && (validationHandoff(analysis.body)?.verdict === 'ready' || (hasFailedCi(await readChecks({ api, headSha: analysis.sha }))))) return { rebased: true }
+    if (pull.draft && (validationHandoff(analysis.body)?.verdict === 'ready' || (hasFailedCi(await readChecks({ api, headSha: analysis.sha }))))) return { rebased: analysis }
     return { reason: 'har allerede etiketten dependenator, og Dependabot har ikke endret oppdateringen' }
   }
   return {}

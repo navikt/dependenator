@@ -111,9 +111,9 @@ runs:
       run: |
         set -euo pipefail
         dir=$(mktemp -d "$RUNNER_TEMP/package-checks.XXXXXX")
-        cp "$GITHUB_ACTION_PATH"/{manifests.js,package-json.js,lockfile.sh,check-pnpm-config.rb,node-version.js,flyway-notes.py,ci-evidence.py,related-prs.js,advisories.js} "$dir/"
+        cp "$GITHUB_ACTION_PATH"/{manifests.js,package-json.js,lockfile.sh,check-pnpm-config.rb,node-version.js,flyway-notes.py,ci-evidence.py,workflow-evidence.js,related-prs.js,advisories.js} "$dir/"
         cp "$GITHUB_ACTION_PATH"/{pnpm-override.js,pnpm-override.rb,pnpm-override-lock.rb} "$dir/"
-        cp "$GITHUB_ACTION_PATH"/../../../.github/scripts/dependency-validation/{install-pnpm.sh,prefetch-pnpm.sh,registry-packages.rb,frozen-pnpm.cjs} "$dir/"
+        cp "$GITHUB_ACTION_PATH"/../../../.github/scripts/dependency-validation/{install-pnpm.sh,prefetch-pnpm.sh,registry-packages.rb,frozen-pnpm.cjs,workflow-pin.cjs} "$dir/"
         echo "dir=$dir" >> "$GITHUB_OUTPUT"
     - name: Share the pinned package checks with the selected run
       id: tools

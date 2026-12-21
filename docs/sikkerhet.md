@@ -47,6 +47,8 @@ Ved avvik, sammenlign `packageManager`, manifestene i alle delprosjekter og lås
 
 Den separate valideringen ser etter GitHubs samlede CodeQL-sjekk på den aktuelle commiten. Hvis sjekken mangler ved start, analyserer den også utgangspunktet og PR-en og sammenligner funn. Den bruker verktøyene som følger den låste CodeQL-actionen (`tools: linked`). En ventende eller feilet sjekk regnes ikke som bestått.
 
+Når en signert Dependabot-commit bare bytter én SHA i et kall til en gjenbrukbar workflow, avgrenses den ekstra sammenligningen til GitHub Actions. Dependenator kontrollerer begge filtrærne, filinnholdet og plasseringen av `uses` i YAML. Ved tvil analyseres alle språk i profilen. Bygg, tester, ordinær CI og GitHubs sikkerhetskrav gjelder fortsatt. Gå også gjennom endringene i workflowen som kalles.
+
 Sjekk [rådene om Kotlin og Ktor](agent.md#vanlige-problemer) ved byggefeil. Selve Dependenator-repoet har [eget oppsett for CodeQL](utvikling.md#codeql-for-produktet).
 
 ## Hva må GitHub håndheve?

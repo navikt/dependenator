@@ -38,6 +38,10 @@ on:
         value: ${{ jobs.verdict.outputs.checks }}
       smoke-result:
         value: ${{ jobs.verdict.outputs.smoke }}
+      rebase-from:
+        value: ${{ jobs.verdict.outputs.rebase-from }}
+      scan-scope:
+        value: ${{ jobs.select.outputs.scope }}
 
 permissions: {}
 
@@ -56,6 +60,7 @@ jobs:
       base: ${{ steps.select.outputs.base }}
       languages: ${{ steps.select.outputs.languages }}
       native: ${{ steps.select.outputs.native }}
+      scope: ${{ steps.select.outputs.scope }}
     steps:
       - id: tools
         uses: $/actions/validation-tools
@@ -104,7 +109,18 @@ jobs:
             exit 1
           fi
           native=$(bash "$SCRIPTS/code-scanning.sh")
+          scope=profile
+          # Only narrow the extra comparison. GitHub checks and the build
+          # remain mandatory. Unknown or incomplete evidence keeps all languages.
+          if [[ "$native" == absent && "$branch" == dependabot/github_actions/* ]] &&
+             jq -e '.commits == 1 and .changed_files == 1' <<< "$pr" >/dev/null &&
+             BASE_SHA="$base" node "$SCRIPTS/workflow-pin.cjs"; then
+            languages='["actions"]'
+            scope=workflow-pin
+            echo "Kun én referanse i en arbeidsflyt er endret. Sammenligner GitHub Actions."
+          fi
           {
+            echo "scope=$scope"
             echo "native=$native"
             echo "base=$base"
             echo "head=$HEAD_SHA"
@@ -141,6 +157,13 @@ jobs:
           BASE_SHA: ${{ needs.select.outputs.base }}
           REVISION: base
         run: bash "$SCRIPTS/select-revision.sh" "$REVISION"
+      - name: Finn eventuell oppstartstest på standardgrenen
+        id: runtime
+        if: inputs.profile != 'next-demo'
+        working-directory: project
+        env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
+        run: bash "$SCRIPTS/prepare-smoke.sh"
       - if: startsWith(inputs.profile, 'next') || inputs.profile == 'pnpm'
         id: node_version
         env:
@@ -216,13 +239,26 @@ jobs:
             gradle-unittest) (cd "$GRADLE_DIRECTORY" && SPRING_PROFILES_ACTIVE=unittest ./gradlew build --no-daemon) ;;
             *) exit 1 ;;
           esac
-      - name: Start demoserveren og sjekk beredskap og skjema
+      - name: Start appen og kontroller at den svarer
         id: smoke
-        if: inputs.profile == 'next-demo'
+        if: inputs.profile == 'next-demo' || steps.runtime.outputs.digest != ''
+        timeout-minutes: 5
         working-directory: project
         env:
           SCRIPTS: ${{ steps.tools.outputs.scripts }}
-        run: bash "$SCRIPTS/smoke-demo.sh"
+          PROFILE: ${{ inputs.profile }}
+          EXPECTED: ${{ steps.runtime.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ "$PROFILE" == next-demo ]]; then
+            bash "$SCRIPTS/smoke-demo.sh"
+          else
+            script="$RUNNER_TEMP/dependenator-smoke.sh"
+            [[ -f "$script" && ! -L "$script" && "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+            echo "$EXPECTED  $script" | /usr/bin/sha256sum --check --status
+            env -i HOME="$HOME" PATH="$PATH" LANG=C.UTF-8 JAVA_HOME="${JAVA_HOME:-}" \
+              /bin/bash --noprofile --norc -euo pipefail "$script"
+          fi
 
   scan:
     # Rapporten bruker jobbnavnet med matriseverdiene og navnet på Gradle-steget.
@@ -268,13 +304,25 @@ jobs:
           config: '{"name":"Dependency update validation"}'
           dependency-caching: false
       - name: Bygg testklasser for CodeQL
+        id: gradle
         if: matrix.language == 'java-kotlin'
         working-directory: ${{ inputs.gradle-directory || '.' }}
         # Standardheapen kan gi
         # OutOfMemoryError i compileKotlin når CodeQL trekker ut koden.
         env:
           JAVA_OPTS: "-Xmx2g -XX:MaxMetaspaceSize=1g"
-        run: ./gradlew testClasses --no-build-cache --no-daemon
+        # Behold byggfeilen. Kun et fast signal om versjonsgrensen går videre.
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./gradlew testClasses --no-build-cache --no-daemon 2>&1 | LC_ALL=C awk '
+            { print; fflush() }
+            /^[[:space:]]*> Kotlin version [0-9]+\.[0-9]+\.[0-9]+ is too recent\. CodeQL currently supports versions below [0-9]+\.[0-9]+\.[0-9]+\.?[[:space:]]*$/ { unsupported = 1 }
+            END { if (unsupported) print "unsupported=true" >> ENVIRON["GITHUB_OUTPUT"] }
+          '
+      - name: Kotlin-versjonen er for ny for CodeQL
+        if: failure() && steps.gradle.outcome == 'failure' && steps.gradle.outputs.unsupported == 'true'
+        run: echo "::warning::Se versjonsgrensen i Gradle-loggen. Kotlin-analysen er ufullstendig."
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           upload: never
@@ -320,6 +368,7 @@ jobs:
       scan: ${{ steps.scanning.outcome }}
       smoke: ${{ steps.results.outputs.smoke }}
       checks: ${{ steps.external.outcome }}
+      rebase-from: ${{ steps.rebase.outputs.previous }}
     steps:
       - id: tools
         uses: $/actions/validation-tools
@@ -410,6 +459,23 @@ jobs:
             .head.repo.full_name == $repo and (.head.ref | startswith("dependabot/")) and .base.ref == $branch
           ' >/dev/null
           echo "head=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+      - name: Bekreft påkrevde sjekker ved ny validering etter rebase
+        id: rebase
+        if: success() && github.actor_id == '41898282'
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SCRIPTS: ${{ steps.tools.outputs.scripts }}
+          HEAD_SHA: ${{ needs.select.outputs.head }}
+          NUMBER: ${{ inputs.pr-number }}
+        with:
+          script: |
+            const { rebaseSource } = require(process.env.SCRIPTS + '/../../../actions/dependency-validation-report/rebase.js')
+            try {
+              const previous = await rebaseSource(github, context.repo, Number(process.env.NUMBER), process.env.HEAD_SHA)
+              if (previous) core.setOutput('previous', previous)
+            } catch {
+              core.warning('Kan ikke bekrefte ny CI etter rebase. En eldre vurdering kan ikke gjøre utkastet klart.')
+            }
       - name: Kontroller de påkrevde resultatene
         env:
           BUILD: ${{ needs.build.result }}
