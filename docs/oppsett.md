@@ -38,6 +38,12 @@ Etter kontroll av manifestet kjører du `init --profile next --approve` og deret
 
 Rediger `.github/dependenator.json`. Kjør `plan` og `sync` i apprepoet. Ved endret manifest må du [godkjenne endringene](migrering.md#oppgrader-dependenator) før filene skrives. Avslutt med `check` og en PR.
 
+### Test den kjørende appen
+
+Legg en oppstartstest i `.github/dependenator/smoke.sh` på standardgrenen. Den separate valideringen henter skriptet fra commiten som startet kjøringen og sjekker filens kontrollsum før start. `next-demo` har sin egen test. `manual` og `off` bruker ingen slik test.
+
+Skriptet kjører fra roten av den bygde PR-en med Bash og `-euo pipefail`. Det får fem minutter og bare `HOME`, `PATH`, `LANG` og `JAVA_HOME` i miljøet. Kjør appen med lokale testdata, sjekk et forventet svar og stopp prosesser med `trap`. Unngå hemmeligheter og delte miljøer. En feil stopper valideringen. Uten skript viser rapporten at testen ikke ble kjørt.
+
 ### Flere apper i samme repo
 
 Eksempelet viser feltene du endrer i en eksisterende konfigurasjon. Behold blant annet `ref` og øvrige valg.

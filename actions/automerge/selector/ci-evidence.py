@@ -6,7 +6,12 @@ import re
 import subprocess
 
 SHA = re.compile(r"[a-f0-9]{40}")
-KINDS = ("smoke", "e2e", "integration", "kotlin", "gradle", "vitest", "test", "build", "other")
+CONSUMERS = {
+    "Node and packed npm consumer": "node_consumer",
+    "JVM consumer on Java 21": "java_21_consumer",
+    "JVM consumer on Java 25": "java_25_consumer",
+}
+KINDS = ("smoke", "e2e", "integration", "kotlin", "gradle", "vitest", "test", *CONSUMERS.values(), "build", "other")
 PACKED_CONSUMER = re.compile(
     r"(?:verify|test) packed (?:(?:@[a-z0-9_-]{1,64}/)?[a-z0-9][a-z0-9._-]{0,99} )?consumer",
     re.ASCII | re.IGNORECASE,
@@ -42,6 +47,8 @@ def green(item, sha):
 
 
 def job_kind(name):
+    if name in CONSUMERS:
+        return CONSUMERS[name]
     if name.strip().lower() == "build":
         return "build"
     words = set(re.findall(r"[a-z0-9]+", name.lower()))
@@ -51,12 +58,22 @@ def job_kind(name):
 
 def successful_steps(job):
     # A step name alone cannot prove what was installed, checked out or tested.
+    kind = CONSUMERS.get(job.get("name"))
+    known = {}
+    if kind == "node_consumer":
+        known = {"Run pnpm check:contracts": "contracts", "Run pnpm test": "pnpm_test",
+                 "Run pnpm pack:check": "pnpm_pack_check"}
+    elif kind:
+        known = {"Check library and staged Maven consumer": "staged_maven_consumer"}
     found = []
     for step in job.get("steps") or []:
         if (isinstance(step, dict) and identifier(step.get("number"))
                 and step.get("status") == "completed" and step.get("conclusion") == "success"
-                and isinstance(step.get("name"), str) and PACKED_CONSUMER.fullmatch(step["name"])):
-            found.append(dict(kind="packed_consumer", number=step["number"], conclusion="success"))
+                and isinstance(step.get("name"), str)):
+            label = "packed_consumer" if PACKED_CONSUMER.fullmatch(step["name"]) else known.get(step["name"])
+            if not label:
+                continue
+            found.append(dict(kind=label, number=step["number"], conclusion="success"))
             if len(found) == 3:
                 break
     return found

@@ -258,3 +258,14 @@ test('omkjøring som bekrefter lockfila erstatter feilen i samme kommentar', asy
   assert.ok(f.analysis.body.includes('<!-- dependency-validation 70 ' + final + ' ready -->'))
   assert.equal(f.dispatches.length, 1)
 })
+
+test('én norsk kommandoveiledning erstatter den engelske teksten', async () => {
+  const f = setup()
+  f.analysis.body += '\n> <sub>Comment <em>/dependenator</em> to run again</sub>\n<!-- dependenator-revalidated ' + initial + ' ' + final + ' -->'
+  await f.run()
+  const text = f.analysis.body
+  assert.equal(text.split('`/dependenator <din melding>`').length, 2)
+  assert.match(text, /ny kommentar.*Sjekk om testen også feiler på main/)
+  assert.doesNotMatch(text, /to run again|dependenator-revalidated/)
+  assert.ok(text.endsWith('<!-- dependenator-head ' + initial + ' -->'))
+})

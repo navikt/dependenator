@@ -66,6 +66,10 @@ Profilen `manual` bruker teamets egen CI. Etter en rettelse må en person velge 
 
 **Vurderingen startet ikke.** Ved en bekreftet, kortvarig nettverksfeil under opplasting før en automatisk vurdering kan [nattjobben prøve én gang til](tidsplan.md#nytt-forsøk). Se kjøringen før du bestiller en ny vurdering manuelt.
 
+**PR-en har bare én commit, men kommentaren viser en annen.** Dependabot kan ha erstattet commiten ved rebase. Når Dependenator bekrefter samme oppgradering, samme endringer og grønn CI på den nye commiten, får du en merknad. Hvis noe er uklart, beholdes advarselen. Vurderingen gjelder fortsatt den opprinnelige commiten.
+
+**Utkastet står igjen etter en CI-feil.** Etter en rebase kan nattjobben bestille én ny validering uten ny vurdering. Dette gjelder et utkast Dependenator selv opprettet, der bare ekstern CI feilet og samme patch- eller minoroppdatering nå har grønn CI. Ved en endret pnpm-låsfil må endringen i rotens `package.json` være identisk. Dependenator sjekker historikken og påkrevde sjekker på nytt før utkastet kan bli klart.
+
 **CodeQL feiler på begge grener.** Når samme språk feiler på både utgangspunktet og PR-en, viser rapporten lenker til begge jobbene. Sammenlign første feil i hver. De kan ha ulike årsaker. Valideringen forblir ufullstendig til kontrollen består.
 
 **CodeQL melder at Kotlin-versjonen er for ny.** Kontroller [støttede versjoner](https://codeql.github.com/docs/codeql-overview/supported-languages-and-frameworks/). Finn først ut om analysen kommer fra repoet eller [den separate valideringen](sikkerhet.md#codeql). Oppdater riktig oppsett når støtte finnes og kjør kontrollene på nytt. Behold kompilering av Kotlin.

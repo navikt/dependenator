@@ -174,6 +174,7 @@ pre-agent-steps:
         fi
       }
       collect ci-evidence 30s python3 -I -B "$tools/ci-evidence.py"
+      collect workflow-evidence 18s node "$tools/workflow-evidence.js"
       collect related-prs 20s node "$tools/related-prs.js"
       collect advisories 15s node "$tools/advisories.js"
   - name: Velg Node.js-versjon fra det betrodde repoet
@@ -1097,7 +1098,7 @@ jobs:
             const previous = lines[0]?.startsWith(prefix) && lines.includes(end)
             const missing = !comment || lines[0] === fallback || (previous && lines[1] === fallback)
             const analysis = (previous ? lines.slice(lines.indexOf(end) + 1) : lines).filter(l =>
-              l !== title && !/\*\*Endret av Dependenator:?\*\*/i.test(l) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
+              l !== title && !/\*\*Endret av Dependenator:?\*\*/i.test(l) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|stale|revalidated|uten-analyse))/.test(l.trimStart())).join('\n').trim()
             let message
             if (!confirmed) {
               message = '**Ikke start CI.** Lockfila er ikke bekreftet på `' + HEAD_SHA + '`. Kjør de feilede jobbene på nytt eller kontroller lockfila manuelt.'
@@ -1177,6 +1178,7 @@ jobs:
             const stopped = '<!-- dependenator-uten-analyse ' + run + ' '
             const stopEnd = '<!-- /dependenator-uten-analyse -->'
             const retry = Number(process.env.GITHUB_RUN_ATTEMPT) > 1
+            const hint = '**Vil du følge opp?** Skriv `/dependenator <din melding>` i en ny kommentar, for eksempel `/dependenator Sjekk om testen også feiler på main`. Det starter en ny vurdering.'
             function assessmentBody(comment) {
               const lines = comment.body.split('\n')
               if (retry && lines[0].startsWith(stopped)) {
@@ -1186,9 +1188,9 @@ jobs:
               }
               // Vis én konklusjon. Rapporten bekrefter fortsatt den opprinnelige vurderingslinjen.
               const verdicts = ['**Vurdering:** Klar for review etter grønn validering.', '**Vurdering:** Trenger manuell oppfølging.']
-              return lines.filter(line => !/\*\*Endret av Dependenator:?\*\*/i.test(line) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|uten-analyse))/.test(line.trimStart()))
+              return lines.filter(line => line !== hint && line !== '> <sub>Comment <em>/dependenator</em> to run again</sub>' && !/\*\*Endret av Dependenator:?\*\*/i.test(line) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|stale|revalidated|uten-analyse))/.test(line.trimStart()))
                 .map((line, i, all) => verdicts.includes(line) && (all[i - 1] !== '<!--' || all[i + 1] !== '-->')
-                  ? '<!--\n' + line + '\n-->' : line).join('\n').trim()
+                  ? '<!--\n' + line + '\n-->' : line).join('\n').trim() + '\n\n' + hint
             }
             const proof = GUARDS_OK === 'true' && (!PUSH_FAILURES || PUSH_FAILURES === '0') &&
               (PUSH_REQUESTED !== 'true' || Boolean(PUSHED)) &&
@@ -1421,7 +1423,7 @@ jobs:
               body = comment.body.trimEnd()
             } else if (comment && !comment.body.startsWith(fallback + '\n')) {
               const analysis = comment.body.split('\n').filter(l =>
-                l !== title && !/\*\*Endret av Dependenator:?\*\*/i.test(l) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|uten-analyse))/.test(l.trimStart())).join('\n').trim()
+                l !== title && !/\*\*Endret av Dependenator:?\*\*/i.test(l) && !/^<!-- \/?(?:dependency-validation|dependenator-(?:head|ci|stale|revalidated|uten-analyse))/.test(l.trimStart())).join('\n').trim()
               body = title + '\n\n' + unchanged + '\n\n' + analysis
             } else if (scheduled && !retry && process.env.ACTIVATION_RESULT === 'failure' &&
                        AGENT_RESULT === 'skipped' && NIGHT_RESULT === 'skipped') {
@@ -1438,6 +1440,11 @@ jobs:
                 '\n\nStart en ny vurdering med `/dependenator`.'
             }
             if (body.startsWith(fallback + '\n')) body += '\n\n' + unchanged
+            if (comment && !body.startsWith(fallback + '\n')) {
+              const hint = '**Vil du følge opp?** Skriv `/dependenator <din melding>` i en ny kommentar, for eksempel `/dependenator Sjekk om testen også feiler på main`. Det starter en ny vurdering.'
+              const lines = body.split('\n').filter(line => line !== hint && line !== '> <sub>Comment <em>/dependenator</em> to run again</sub>' && line !== headMarker)
+              body = lines.join('\n').trimEnd() + '\n\n' + hint
+            }
             if (!body.endsWith('\n' + headMarker)) body += '\n\n' + headMarker
             if ((await current())?.head.sha !== head) return
             if (!comment && prior) await github.rest.issues.updateComment({owner, repo, comment_id: prior.id, body})
@@ -1554,6 +1561,15 @@ modell sandkassen ikke støtter.
      Bare `log.playwright_passed` dokumenterer antallet. Skill `head` fra
      testfletting (`test_merge`) og eldre testfletting med samme head
      (`previous_test_merge`). Frisk PostgreSQL er ingen migreringstest.
+     Vis beståtte steg for kontrakter, tester og pakkekontroll i Node-jobben
+     og Maven-forbruker per Java-versjon. Skill mellom et grønt jobbresultat
+     og et bekreftet steg. Manglende lokal pnpm sier ingenting om disse jobbene.
+   - `workflow-evidence.json` kan dokumentere en sammenligning av samme
+     workflowfil ved begge pinnene. Ved treff, lenk til filen på begge SHA-er.
+     En tom `changes`-liste betyr identisk fil. Ellers oppgir du hvilke interne
+     action-pinner som er byttet og om tilganger eller inngangsparametere i
+     filen er uendret. Dette sier ingenting om koden bak pinnene. Et tomt
+     objekt betyr at sammenligningen mangler.
    - `advisories.json` kan vise offentlige npm-varsler for gammel versjon.
      Lenk til treff og vurder eksponering. Tom liste utelukker ingen varsler.
    - `related-prs.json` viser utvalgte Dependabot-PR-er, også utkast. Bekreft

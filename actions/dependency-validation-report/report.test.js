@@ -192,7 +192,7 @@ test('unknown or incomplete GitHub comparisons never attribute a fix to Dependen
     const f = fixture({ initial: other })
     mutate(f.diff)
     await f.invoke()
-    assert.match(f.comment.body, /\*\*Endret av Dependenator\*\* · Endringene kunne ikke bekreftes/)
+    assert.match(f.comment.body, /\*\*Endret av Dependenator\*\* · PR-en har fått en ny commit\. Endringene kunne ikke bekreftes/)
     assert.match(f.comment.body, /Gjennomgå endringene manuelt/)
     assert.doesNotMatch(f.comment.body, /invalid\.example|Se rettelsen|etter rettelsen|uten kodeendring|never display this/)
   }
@@ -271,6 +271,44 @@ test('paired CodeQL failures link the two jobs in the current attempt and keep t
   assert.equal(f.requests.length, 1)
   assert.deepEqual(f.writes, ['comment', 'draft', 'comment', 'ready'])
   assert.doesNotMatch(f.comment.body, /CodeQL-jobbene feilet|testClasses|job\/45/)
+})
+
+const kotlinDiagnostic = { name: 'Kotlin-versjonen er for ny for CodeQL', status: 'completed', conclusion: 'success' }
+
+test('a reported CodeQL version limit explains exactly which revisions were blocked, never promoting the PR', async () => {
+  for (const [jobs, label] of [
+    [['base', 'head'], 'felles stamfar og PR-commiten'], [['head'], 'PR-commiten'], [['base'], 'felles stamfar'],
+  ]) {
+    const f = failedScan()
+    for (const key of ['base', 'head']) {
+      const job = f[key]
+      if (jobs.includes(key)) job.steps.push(kotlinDiagnostic)
+      else job.conclusion = job.steps[0].conclusion = 'success'
+    }
+    await f.invoke()
+    assert.deepEqual(f.writes, ['comment', 'draft'])
+    assert.ok(f.comment.body.includes('Byggloggen melder at Kotlin-versjonen er for ny for CodeQL på ' + label + '.'))
+    assert.match(f.comment.body, /Sjekk versjonsgrensen.*kjør valideringen på nytt/)
+    assert.match(f.comment.body, /Code Scanning \| ⚠️ feilet/)
+    assert.doesNotMatch(f.comment.body, /✅ \*\*Klar for review|Sjekk om CodeQL|CodeQL-jobbene feilet både/)
+  }
+})
+
+test('unconfirmed or skipped diagnostics never attribute a scan failure to Kotlin support', async () => {
+  for (const steps of [
+    [kotlinDiagnostic, kotlinDiagnostic],
+    [{ ...kotlinDiagnostic, status: 'in_progress' }],
+    [{ ...kotlinDiagnostic, conclusion: 'skipped' }],
+    [{ ...kotlinDiagnostic, name: kotlinDiagnostic.name + ' invalid.example' }],
+  ]) {
+    const f = failedScan()
+    f.base.steps.push(...steps)
+    f.head.steps[0].conclusion = 'success'
+    f.head.steps.push(kotlinDiagnostic)
+    await f.invoke()
+    assert.deepEqual(f.writes, ['comment', 'draft'])
+    assert.doesNotMatch(f.comment.body, /er for ny|invalid\.example/)
+  }
 })
 
 test('each language needs its own failure pair, and the Gradle hint needs both failed steps', async () => {
@@ -531,4 +569,233 @@ test('skip ambiguous, foreign or concurrently changed assessments', async () => 
   f.job.name = 'other'
   await assert.rejects(f.refresh(), /bekrefte jobben/)
   assert.deepEqual(f.writes, [])
+})
+
+async function rebased() {
+  const f = moved({ head: sha })
+  f.github.paginate = async () => []
+  await f.invoke()
+  f.writes.length = 0
+  f.github.paginate = async () => [structuredClone(f.comment)]
+  f.pull.head.sha = other
+  const push = { actor: { login: 'dependabot' }, beforeCommit: { oid: sha }, afterCommit: { oid: other } }
+  const check = { __typename: 'CheckRun', isRequired: true, status: 'COMPLETED', conclusion: 'SUCCESS',
+    checkSuite: { app: { slug: 'github-actions' }, workflowRun: { event: 'push' } } }
+  const rollup = { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: false }, nodes: [check] } }
+  const pr = { state: 'OPEN', isDraft: false, headRefOid: other, mergeable: 'MERGEABLE', reviewDecision: 'REVIEW_REQUIRED',
+    timelineItems: { nodes: [push] }, commits: { totalCount: 1, nodes: [{ commit: { oid: other, statusCheckRollup: rollup } }] } }
+  f.github.graphql = async () => ({ repository: { pullRequest: pr } })
+  const next = 'd'.repeat(40)
+  const bump = (ref, parent, context) => ({
+    sha: ref, parents: [{ sha: parent }], author: { login: 'dependabot[bot]' }, committer: { login: 'web-flow' },
+    commit: { verification: { verified: true }, message: 'bump\n---\nupdated-dependencies:\n- dependency-name: typescript\n  dependency-version: 7.1.2\n...\n' },
+    stats: { additions: 1, deletions: 1 },
+    files: [{ filename: 'package.json', status: 'modified', additions: 1, deletions: 1,
+      patch: '@@ -9,2 +9,2 @@\n-  "typescript": "^6",\n+  "typescript": "^7",\n   "vite": "' + context + '"' }],
+  })
+  const before = bump(sha, middle, '8.4.3')
+  const after = bump(other, next, '8.4.4')
+  const base = { status: 'ahead', behind_by: 0, ahead_by: 1, base_commit: { sha: middle }, merge_base_commit: { sha: middle } }
+  const reads = []
+  f.github.rest.repos = {
+    getCommit: async ({ ref }) => { reads.push(ref); return { data: ref === sha ? before : after } },
+    compareCommitsWithBasehead: async ({ basehead }) => { reads.push(basehead); return { data: base } },
+  }
+  return { ...f, push, check, rollup, pr, before, after, base, reads }
+}
+
+test('identical verified upgrade after a base change gets a single note and keeps the old validation bound to its SHA', async () => {
+  const f = await rebased()
+  const original = f.comment.body
+  f.rollup.state = 'PENDING'
+  await f.refresh()
+  assert.match(f.comment.body, /\[!WARNING\]/)
+  assert.deepEqual(f.reads, [])
+  f.rollup.state = 'SUCCESS'
+  await f.refresh()
+  await f.refresh()
+  assert.match(f.comment.body, /\[!NOTE\][\s\S]*CI besto på `bbbbbbbbbbbb`.*gjelder `aaaaaaaaaaaa`/)
+  assert.doesNotMatch(f.comment.body, /\[!WARNING\]/)
+  assert.ok(f.comment.body.endsWith(original))
+  assert.deepEqual(f.writes, ['comment', 'comment'])
+  assert.deepEqual(f.reads, [sha, other, middle + '...' + 'd'.repeat(40)])
+  f.rollup.state = 'FAILURE'
+  await f.refresh()
+  assert.match(f.comment.body, /\[!WARNING\]/)
+  assert.doesNotMatch(f.comment.body, /\[!NOTE\]/)
+  f.rollup.state = 'SUCCESS'
+  await f.refresh()
+  f.pull.head.sha = sha
+  await f.refresh()
+  assert.equal(f.comment.body, original)
+})
+
+test('unknown provenance, changed edits, incomplete evidence or a failed report retain the warning', async () => {
+  for (const change of [
+    f => { f.push.actor.login = 'another-user' },
+    f => { f.push.beforeCommit.oid = middle },
+    f => { f.pr.commits.totalCount++ },
+    f => { f.pr.isDraft = true },
+    f => { f.pr.mergeable = 'CONFLICTING' },
+    f => { f.pr.headRefOid = middle },
+    f => { f.pr.reviewDecision = 'CHANGES_REQUESTED' },
+    f => { f.check.checkSuite.workflowRun.event = 'workflow_dispatch' },
+    f => { f.check.isRequired = false },
+    f => { f.rollup.contexts.pageInfo.hasNextPage = true },
+    f => { f.rollup.contexts.nodes.push({ ...f.check, isRequired: false, conclusion: 'FAILURE' }) },
+    f => { f.before.commit.verification.verified = false },
+    f => { f.after.committer.login = 'other' },
+    f => { f.after.commit.message += ' changed' },
+    f => { f.after.files[0].filename = 'other/package.json' },
+    f => { f.after.files[0].patch = f.after.files[0].patch.replace('^7', '^8') },
+    f => { f.after.files[0].patch = undefined },
+    f => { f.after.files[0].truncated = true },
+    f => { f.after.files[0].additions++ },
+    f => { f.after.stats.deletions++ },
+    f => { for (const c of [f.before, f.after]) c.files[0].patch = c.files[0].patch.split('\n').slice(0, 3).join('\n') },
+    f => { f.base.status = 'diverged' },
+    f => { f.github.rest.repos.getCommit = async () => { throw Error('API unavailable') } },
+    f => { f.comment.body = f.comment.body.replace('✅ **Klar for review**', '⚠️ **Valideringen er ufullstendig**') },
+  ]) {
+    const f = await rebased()
+    change(f)
+    await f.refresh()
+    assert.match(f.comment.body, /\[!WARNING\]/, String(change))
+    assert.deepEqual(f.writes, ['comment'])
+  }
+})
+
+async function failedBeforeRebase() {
+  const f = await rebased()
+  f.pull.draft = f.pr.isDraft = true
+  f.pull.labels = [{ name: 'dependenator' }]
+  f.pull.commits = 1
+  f.context.actor = 'github-actions[bot]'
+  Object.assign(f.analysisRun, { run_attempt: 1, conclusion: 'success', created_at: f.job.started_at })
+  const failed = summary({ ...f.env, CHECKS_RESULT: 'failure', VALIDATION_RESULT: 'failure' },
+    { initial: sha, verdict: 'ready' }, 'https://github.com')
+  f.comment.body = updateBody(f.comment.body, failed.body, '102', '1')
+  await f.refresh()
+  assert.match(f.comment.body, /WARNING/)
+  f.writes.length = 0
+  f.context.runId = 105
+  f.env.EXPECTED_HEAD = f.env.VALIDATED_HEAD = other
+  const draft = { __typename: 'ConvertToDraftEvent', actor: { login: 'github-actions' }, createdAt: f.comment.created_at }
+  f.env.REBASE_FROM = sha
+  f.env.GITHUB_ACTOR_ID = String(bot.id)
+  f.push.__typename = 'HeadRefForcePushedEvent'
+  const get = f.github.request
+  f.github.request = async (route, args) => route.includes('/attempts/')
+    ? { data: { total_count: 1, jobs: [{ ...f.job, name: 'validated' }] } }
+    : get(route, args)
+  for (const c of [f.before, f.after]) {
+    c.commit.message = c.commit.message.replace('7.1.2\n...', '7.1.2\n  update-type: version-update:semver-minor\n...')
+    c.files[0].patch = c.files[0].patch.replace('^6', '^7.0.2')
+    c.files.push({ filename: 'pnpm-lock.yaml', status: 'modified', additions: 1, deletions: 1,
+      patch: '@@ -5 +5 @@\n-' + (c === f.before ? 'a' : 'b') + '\n+c' })
+    c.stats = { additions: 2, deletions: 2 }
+  }
+  const history = { nodes: [draft, f.push] }
+  f.github.graphql = async query => {
+    if (query.startsWith('mutation')) {
+      assert.ok(query.includes('markPullRequestReadyForReview'))
+      f.pull.draft = false
+      f.writes.push('ready')
+      return
+    }
+    return { repository: { pullRequest: { ...f.pr, timelineItems: query.includes('CONVERT_TO_DRAFT') ? history : f.pr.timelineItems } } }
+  }
+  const attempts = []
+  f.github.rest.actions.listWorkflowRuns = () => {}
+  f.github.rest.actions.createWorkflowDispatch = async args => attempts.push(args)
+  f.github.paginate = async method => method === f.github.rest.actions.listWorkflowRuns
+    ? attempts.map(() => ({ display_title: 'Avhengighetskontroll #17 · ' + other + ' · 100' }))
+    : [structuredClone(f.comment)]
+  const api = { ...f.context.repo, github: f.github, pull_number: 17 }
+  const schedule = () => require('./retry').schedule({ api, pull: f.pull, repository: f.context.payload.repository,
+    analysis: f.comment, core: { info() {} } })
+  return { ...f, draft, attempts, schedule }
+}
+
+test('only fresh successful required checks in the read-only job authorize recovery', async () => {
+  const f = await failedBeforeRebase()
+  const check = () => require('./rebase').rebaseSource(f.github, f.context.repo, 17, other)
+  assert.equal(await check(), sha)
+  f.rollup.contexts.nodes.push(structuredClone(f.check))
+  for (const conclusion of ['NEUTRAL', 'SKIPPED', 'FAILURE']) {
+    f.check.conclusion = conclusion
+    assert.equal(await check(), undefined)
+  }
+  f.env.REBASE_FROM = middle
+  await f.invoke()
+  assert.deepEqual(f.writes, [])
+  delete f.env.REBASE_FROM
+  await f.invoke()
+  assert.deepEqual(f.writes, [])
+})
+
+test('a verified rebased draft gets one fresh validation even when the lockfile diff has changed', async () => {
+  const f = await failedBeforeRebase()
+  await f.schedule()
+  await f.schedule()
+  assert.equal(f.attempts.length, 1)
+  assert.equal(f.attempts[0].workflow_id, 'dependency-validation.yaml')
+  assert.deepEqual(f.attempts[0].inputs, { 'pr-number': '17', 'head-sha': other, 'analysis-run': '100', 'comment-id': '22' })
+  assert.deepEqual(f.writes, [])
+  await f.invoke()
+  await f.refresh()
+  assert.deepEqual(f.writes, ['comment', 'ready'])
+  assert.match(f.comment.body, /Ny validering etter rebase.*bbbbbbbbbbbb.*aaaaaaaaaaaa/)
+  assert.doesNotMatch(f.comment.body, /WARNING/)
+  assert.ok(f.comment.body.endsWith('<!-- dependenator-head ' + sha + ' -->'))
+  assert.ok(f.comment.body.includes('<!-- dependency-validation 100 ' + sha + ' ready -->'))
+})
+
+test('rebased draft never inherits a passing result and only the scheduled bot can request recovery', async () => {
+  const f = await failedBeforeRebase()
+  f.context.actor = 'another-user'
+  await assert.rejects(f.invoke(), /ingen bekreftet/)
+  assert.deepEqual(f.writes, [])
+  f.context.actor = 'github-actions[bot]'
+  f.env.SCAN_RESULT = 'failure'
+  f.env.VALIDATION_RESULT = 'failure'
+  delete f.env.REBASE_FROM
+  await f.invoke()
+  assert.deepEqual(f.writes, ['comment'])
+  assert.equal(f.pull.draft, true)
+  assert.match(f.comment.body, /ufullstendig/)
+})
+
+test('recovery respects human drafts, modified bumps, unverified history and failed checks', async () => {
+  for (const change of [
+    f => { f.draft.actor.login = 'person' },
+    f => { f.draft.createdAt = '2026-12-16T05:02:01Z' },
+    f => { f.push.actor.login = 'person' },
+    f => { f.pr.reviewDecision = 'CHANGES_REQUESTED' },
+    f => { f.rollup.state = 'PENDING' },
+    f => { f.after.commit.message += 'other version' },
+    f => { f.after.files[0].patch = f.after.files[0].patch.replace('^7.0.2', '^7.0.1') },
+    f => { f.before.commit.verification.verified = false },
+    f => { f.comment.body = f.comment.body.replace('Code Scanning | ✅ bestått', 'Code Scanning | ⚠️ feilet') },
+    f => { f.pull.labels = [] },
+    f => { f.pull.commits++ },
+    f => { f.analysisRun.conclusion = 'failure' },
+  ]) {
+    const f = await failedBeforeRebase()
+    change(f)
+    await f.schedule()
+    assert.deepEqual(f.attempts, [], String(change))
+    assert.deepEqual(f.writes, [])
+  }
+})
+
+test('scope is explicit on the validated SHA and never turns failed tests into a passing result', () => {
+  const { env } = fixture()
+  const render = extra => summary({ ...env, SCAN_SCOPE: 'workflow-pin', ...extra }, { initial: sha, verdict: 'ready' }, 'https://github.com')
+  assert.match(render({}).body, /Den ekstra analysen gjelder GitHub Actions/)
+  assert.doesNotMatch(render({ VALIDATED_HEAD: other }).body, /Bare SHA-pinnen/)
+  assert.equal(render({ BUILD_RESULT: 'failure' }).ready, false)
+  assert.equal(render({ SCAN_RESULT: 'failure' }).ready, false)
+  assert.equal(render({ CHECKS_RESULT: 'failure' }).ready, false)
+  assert.equal(render({ SMOKE_RESULT: 'failure' }).ready, false)
 })

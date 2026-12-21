@@ -67,5 +67,7 @@ jobs:
           validation-result: ${{ needs.validate.result }}
           build-result: ${{ needs.validate.outputs.build-result }}
           scan-result: ${{ needs.validate.outputs.scan-result }}
+          rebase-from: ${{ needs.validate.outputs.rebase-from }}
+          scan-scope: ${{ needs.validate.outputs.scan-scope }}
           checks-result: ${{ needs.validate.outputs.checks-result }}
           smoke-result: ${{ needs.validate.outputs.smoke-result }}

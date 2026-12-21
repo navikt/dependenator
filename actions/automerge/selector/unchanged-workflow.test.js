@@ -95,7 +95,12 @@ it('upgrades exactly the original comparison in place, leaving changed legacy co
   const f = fixture()
   await f.run()
   const { body } = f.writes[0]
-  const legacy = body.replace('**Endret av Dependenator** · Ingen endringer i denne vurderingen.\n\n', '')
+  assert.match(body, /dependenator <din melding>/)
+  const prior = body.split('\n\n**Vil du følge opp?**')[0]
+  const upgrade = fixture({ comments: [published(prior)] })
+  assert.equal(await upgrade.run(), true)
+  assert.equal(upgrade.writes[0].body, body)
+  const legacy = prior.replace('**Endret av Dependenator** · Ingen endringer i denne vurderingen.\n\n', '')
   const g = fixture({ comments: [published(legacy)] })
   assert.equal(await g.run(), true)
   assert.deepEqual(g.writes, [{ owner: 'navikt', repo: 'example', comment_id: 7, body }])

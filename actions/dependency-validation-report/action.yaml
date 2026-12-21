@@ -28,6 +28,13 @@ inputs:
   scan-result:
     required: true
     description: Resultatet fra kodeanalysen.
+  rebase-from:
+    required: false
+    description: Forrige commit ved bekreftet rebase med grønne sjekker.
+  scan-scope:
+    required: false
+    default: profile
+    description: Om den ekstra CodeQL-kontrollen gjelder én bekreftet workflow-referanse.
   smoke-result:
     required: true
     description: Resultatet fra testen av den kjørende applikasjonen.
@@ -53,6 +60,8 @@ runs:
         BUILD_RESULT: ${{ inputs.build-result }}
         CHECKS_RESULT: ${{ inputs.checks-result }}
         SCAN_RESULT: ${{ inputs.scan-result }}
+        REBASE_FROM: ${{ inputs.rebase-from }}
+        SCAN_SCOPE: ${{ inputs.scan-scope }}
         SMOKE_RESULT: ${{ inputs.smoke-result }}
         DEPLOY_RESULT: ${{ inputs.deploy-result }}
         PROFILE: ${{ inputs.profile }}

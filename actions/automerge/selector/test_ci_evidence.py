@@ -58,6 +58,29 @@ class EvidenceTests(unittest.TestCase):
         ])
         self.assertEqual(len(self.requests), 4)
 
+    def test_consumer_jobs_and_steps_are_reported_without_free_text(self):
+        def job(i, name, *steps):
+            return dict(self.job, id=i, name=name, steps=[
+                dict(number=n, name=step, status="completed", conclusion="success")
+                for n, step in enumerate(steps, 1)])
+        npm = job(11, "Node and packed npm consumer", "Run pnpm check:contracts",
+                  "Run pnpm test", "Run pnpm pack:check", "secret")
+        jvm = "Check library and staged Maven consumer"
+        self.jobs = [npm, job(12, "JVM consumer on Java 21", jvm), job(13, "JVM consumer on Java 25", jvm),
+                     job(14, "JVM consumer on Java 21 secret", jvm)]
+        results = self.collect()
+        self.assertEqual([r["kind"] for r in results], ["node_consumer", "java_21_consumer", "java_25_consumer"])
+        self.assertEqual([s["kind"] for r in results for s in r["steps"]],
+                         ["contracts", "pnpm_test", "pnpm_pack_check", "staged_maven_consumer", "staged_maven_consumer"])
+        npm["steps"][2]["conclusion"] = "skipped"
+        self.jobs[1]["steps"][0]["conclusion"] = "failure"
+        self.jobs[2]["head_sha"] = "c" * 40
+        results = self.collect()
+        self.assertEqual(len(results), 2)
+        self.assertEqual(len(results[0]["steps"]), 2)
+        self.assertNotIn("steps", results[1])
+        self.assertNotIn("secret", json.dumps(results))
+
     def test_push_cannot_claim_a_test_merge(self):
         self.run.update(event="push", pull_requests=[])
         self.assertNotIn("log", self.collect()[0])
