@@ -2,7 +2,19 @@
 name: Dependenator
 description: Vurder en Dependabot-oppdatering, rett nødvendige endringer og rapporter hva som er kontrollert.
 engine: copilot
-model: claude-opus-5.5
+model: claude-sonnet-5.6
+# USD per token. Fjern når gh-aw leverer de samme satsene i begge jobbene.
+# https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing
+models:
+  providers:
+    github-copilot:
+      models:
+        claude-sonnet-5.6:
+          cost:
+            input: "2e-06"
+            output: "1e-05"
+            cache_read: "1e-07"
+            cache_write: "2.5e-06"
 
 on:
   # __SCHEDULE__

@@ -52,10 +52,12 @@ Hvis en planlagt vurdering med separat validering stopper i aktiveringen, kan en
 | Aktivitet | Kreditter |
 | --- | --- |
 | Tom kø, lesemodus og automerge | Ingen modellkreditter |
-| Vurdering med Opus 5.5 | Grense på 300 per vurdering |
+| Vurdering med Sonnet 5.6 | Grense på 300 per vurdering |
 | Trusselkontroll | Egen grense på 200 |
 
-Modell og grenser er felles. Faktisk forbruk varierer. Standardplanen kan starte opptil to nye vurderinger per hverdag i hvert repo. Manuelle bestillinger kommer i tillegg. GitHub Actions bruker også kjøretid.
+Vurderingen og trusselkontrollen bruker begge Sonnet 5.6. Begge får [GitHubs satser](https://docs.github.com/en/copilot/reference/copilot-billing/models-and-pricing) fra malen så lenge prisene mangler i gh-aw. Faktisk forbruk varierer.
+
+Standardplanen kan starte opptil to nye vurderinger per hverdag i hvert repo. Manuelle bestillinger kommer i tillegg. GitHub Actions bruker også kjøretid.
 
 > [!WARNING]
 > Verdien `max-daily-ai-credits: 1000` garanterer ingen døgnsgrense. Vurderingen startes med `workflow_dispatch`, også etter automatisk valg. [gh-aw hopper over døgnkontrollen for disse kjøringene](https://github.github.com/gh-aw/reference/cost-management/).

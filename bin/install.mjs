@@ -54,7 +54,7 @@ function verifyLock(lock, resolutions, ref) {
   const metadata = object(/^# gh-aw-metadata: (.+)$/m.exec(lock)?.[1], compiled)
   const m = manifest(lock)
   const selector = 'navikt/dependenator/actions/automerge/selector'
-  if (metadata.strict !== true || metadata.agent_id !== 'copilot' || metadata.agent_model !== 'claude-opus-5.5' ||
+  if (metadata.strict !== true || metadata.agent_id !== 'copilot' || metadata.agent_model !== 'claude-sonnet-5.6' ||
       m.threat_detection?.mode !== 'enabled' || !m.actions?.some(a => a.repo === selector && a.sha === ref)) {
     throw Error('Kontroller modell, sikkerhetsinnstillinger og velger i kompilert workflow.')
   }
