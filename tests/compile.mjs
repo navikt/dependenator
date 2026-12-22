@@ -32,7 +32,7 @@ for (const profile of profiles) {
     install({ ...args, mode: 'check' })
     assert.deepEqual(install({ ...args, mode: 'sync' }).files, [], 'same input must compile byte-for-byte')
     const lock = readFileSync(join(root, '.github/workflows/dependenator.lock.yml'), 'utf8')
-    for (const marker of ['GH_AW_WORKFLOW_ID: "dependenator"', 'claude-opus-5.5', '/dependenator',
+    for (const marker of ['GH_AW_WORKFLOW_ID: "dependenator"', '/dependenator',
       'navikt/dependenator/.github/workflows/shared/dependenator.md@' + ref,
       'navikt/dependenator/actions/automerge/selector@' + ref, 'frozen-pnpm.cjs', 'GH_AW_MAX_DAILY_AI_CREDITS: "1000"',
       'id: checkout_guard', 'id: flyway_notes', 'dependenator-tools/flyway-notes.py',
@@ -46,8 +46,21 @@ for (const profile of profiles) {
     assert.doesNotMatch(lock, /checks: write|DEPENDENATOR_APP_PRIVATE_KEY|DEPENDENATOR_COMMENTS|dependenator-automerge\.nav\.no/)
     const dir = join(root, '.github/workflows')
     execFileSync('zizmor', ['--offline', dir], { stdio: 'inherit' })
-    execFileSync('ruby', ['-ryaml', '-e', `
+    execFileSync('ruby', ['-ryaml', '-rjson', '-e', `
       jobs = YAML.safe_load(File.read(ARGV.fetch(0))).fetch('jobs')
+      model = 'claude-sonnet-5.6'
+      prices = { 'input' => 2e-6, 'output' => 1e-5, 'cache_read' => 1e-7, 'cache_write' => 2.5e-6 }
+      info = jobs.fetch('activation').fetch('steps').find { |s| s['id'] == 'generate_aw_info' }.fetch('env')
+      costs = JSON.parse(info.fetch('GH_AW_INFO_MODEL_COSTS'))
+      rates = costs.dig('providers', 'github-copilot', 'models', model, 'cost')
+      abort 'incorrect model pricing' unless rates && rates.transform_values { |v| Float(v) } == prices
+      { 'agent' => 300, 'detection' => 200 }.each do |job, limit|
+        step = jobs.fetch(job).fetch('steps').find { |s| s.dig('env', 'COPILOT_MODEL') }
+        abort "unexpected model in #{job}" unless step && step.dig('env', 'COPILOT_MODEL') == model
+        script = step.fetch('run')
+        abort "missing credit limit in #{job}" unless script.include?('GH_AW_MAX_AI_CREDITS="' + limit.to_s + '"')
+        abort "missing pricing in #{job}" unless script.include?(JSON.generate(JSON.generate(costs['providers']))[1...-1])
+      end
       abort 'unexpected dispatch from finalize' if jobs.dig('finalize', 'permissions', 'actions') == 'write'
       agent = jobs.fetch('agent').fetch('permissions')
       abort 'missing read access' unless %w[actions contents checks pull-requests].all? { |key| agent[key] == 'read' }

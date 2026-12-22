@@ -21,7 +21,7 @@ function fixture(t) {
     const source = readFileSync(join(dir, 'workflows/dependenator.md'), 'utf8')
     const selector = 'navikt/dependenator/actions/automerge/selector'
     const sha = source.split(selector + '@')[1].slice(0, 40)
-    const metadata = { strict: true, agent_id: 'copilot', agent_model: 'claude-opus-5.5' }
+    const metadata = { strict: true, agent_id: 'copilot', agent_model: 'claude-sonnet-5.6' }
     const manifest = { threat_detection: { mode: 'enabled' }, actions: [{ repo: selector, sha, version: sha }] }
     writeFileSync(join(dir, 'aw/actions-lock.json'), '{"entries":{}}')
     writeFileSync(join(dir, 'workflows/dependenator.lock.yml'),
@@ -34,7 +34,7 @@ test('nightly and manual triggers, fixed selector, same validation pins and expl
   const generated = render(config)
   const caller = frontmatter(generated['dependenator.md'])
   const trigger = caller.on ?? caller.true // YAML 1.1
-  assert.equal(caller.model, 'claude-opus-5.5')
+  assert.equal(caller.model, 'claude-sonnet-5.6')
   assert.equal(caller['max-ai-credits'], 300)
   assert.equal(caller['max-daily-ai-credits'], 1000)
   assert.equal(trigger.slash_command.name, 'dependenator')
@@ -148,7 +148,7 @@ test('pnpm monorepo preserves the command, Java and opted-in settings', () => {
   const files = render({ ref, profile: 'pnpm', command, gradleDirectory: 'apps/api', java: '21',
     nightly: true, allowNais: true, network: ['packages.confluent.io'] })
   const workflow = frontmatter(files['dependenator.md'])
-  assert.equal(workflow.model, 'claude-opus-5.5')
+  assert.equal(workflow.model, 'claude-sonnet-5.6')
   assert.ok((workflow.on ?? workflow.true).schedule.length)
   assert.equal(workflow.imports[0].with['allow-nais'], 'enabled')
   const job = yaml(files['dependency-validation.yaml']).jobs.validate
@@ -197,7 +197,7 @@ test('plan and failed compile leave no files, sync is repeatable, check detects 
   assert.throws(() => f.run('init', config))
   f.run('sync', { ref: 'b'.repeat(40), nightly: true })
   f.run('check')
-  assert.match(readFileSync(f.file('workflows/dependenator.md'), 'utf8'), /claude-opus-5.5/)
+  assert.equal(frontmatter(readFileSync(f.file('workflows/dependenator.md'), 'utf8')).model, 'claude-sonnet-5.6')
   const lock = f.file('workflows/dependenator.lock.yml')
   writeFileSync(lock, 'edited')
   assert.throws(() => f.run('sync'), /overskrive/)
@@ -273,7 +273,7 @@ test('approval cannot disable strict mode, detection, model or immutable source 
   const f = fixture(t)
   for (const [key, value] of [
     ['"strict":true', '"strict":false'], ['"mode":"enabled"', '"mode":"disabled"'],
-    ['claude-opus-5.5', 'other'], [ref, 'b'.repeat(40)], ['"actions":[', '"actions":[{"repo":"other/action","sha":"main"},'],
+    ['claude-sonnet-5.6', 'other'], [ref, 'b'.repeat(40)], ['"actions":[', '"actions":[{"repo":"other/action","sha":"main"},'],
     ['"actions":[', '"plugins":["example/plugin@main"],"actions":['],
     ['"actions":[', '"containers":[{"image":"example:latest"}],"actions":[']
   ]) {

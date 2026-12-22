@@ -62,7 +62,7 @@ try {
     }
     const result = install({ root, mode, settings, approve })
     const { config, files } = result
-    const agent = config.profile === 'off' ? 'av' : 'Opus 5.5' + (config.nightly ? ' med nattkjøring' : ' på forespørsel')
+    const agent = config.profile === 'off' ? 'av' : 'Sonnet 5.6' + (config.nightly ? ' med nattkjøring' : ' på forespørsel')
     console.log('Profil ' + config.profile + ' · Automerge ' + config.automerge + ' · Agent ' + agent)
     console.log(/^0+$/.test(config.ref) ? 'Velg en publisert versjon før installasjon.' : 'navikt/dependenator@' + config.ref)
     if (result.notice) console.warn(result.notice)
